@@ -43,12 +43,17 @@ data class PPPoESecret(
     val profile: String,
     val status: String, // "Online", "Offline", "Disabled"
     val ipAddress: String = "",
-    val uptime: String = ""
+    val uptime: String = "",
+    val source: String = "MIKROTIK",
+    val nasIp: String = "",
+    val macAddress: String = "",
+    val rateLimit: String = ""
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageSecretsScreen(areaId: String, initialFilter: String = "ALL", onBack: () -> Unit) {
+    val isDirectRadius = areaId.equals("RADIUS", ignoreCase = true)
     val bgMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF0A0A0A) else androidx.compose.ui.graphics.Color(0xFFF4F7FA)
     val headerBg = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF1F0216) else androidx.compose.ui.graphics.Color(0xFFFFEBF5)
     val textMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A)
@@ -78,6 +83,7 @@ fun ManageSecretsScreen(areaId: String, initialFilter: String = "ALL", onBack: (
     var addName by remember { mutableStateOf("") }
     var addPassword by remember { mutableStateOf("") }
     var addProfile by remember { mutableStateOf("") }
+    var addRateLimit by remember { mutableStateOf("") }
     var profilesList by remember { mutableStateOf<List<com.example.ui.data.remote.MikrotikProfile>>(emptyList()) }
     var isProfilesLoading by remember { mutableStateOf(false) }
     
@@ -159,10 +165,43 @@ fun ManageSecretsScreen(areaId: String, initialFilter: String = "ALL", onBack: (
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                title = { Text("Manage Secrets", color = textMain, fontSize = 18.sp) },
+                title = {
+                    Column {
+                        Text(
+                            if (isDirectRadius) "Secrets PPPoE (RADIUS)" else "Manage Secrets",
+                            color = textMain,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isDirectRadius) {
+                            Text("Database FreeRADIUS SQL", color = textSecondary, fontSize = 11.sp)
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textMain)
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                try {
+                                    isLoading = true
+                                    networkError = null
+                                    val secrets = com.example.ui.data.remote.ApiClient.apiService.getMikrotikSecrets(areaId)
+                                    allSecrets.clear()
+                                    allSecrets.addAll(secrets)
+                                } catch (e: Exception) {
+                                    networkError = "Gagal memuat: ${e.message}"
+                                } finally {
+                                    isLoading = false
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = "Refresh Secrets", tint = textMain)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = headerBg)
@@ -306,6 +345,19 @@ fun ManageSecretsScreen(areaId: String, initialFilter: String = "ALL", onBack: (
                                 }
                             }
                         }
+                        if (isDirectRadius) {
+                            OutlinedTextField(
+                                value = addRateLimit,
+                                onValueChange = { addRateLimit = it },
+                                label = { Text("Rate Limit (opsional, mis: 10M/10M)") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = neonCyan, unfocusedBorderColor = textSecondary,
+                                    focusedTextColor = textMain, unfocusedTextColor = textMain
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             },
@@ -314,15 +366,22 @@ fun ManageSecretsScreen(areaId: String, initialFilter: String = "ALL", onBack: (
                     coroutineScope.launch {
                         try {
                             isLoading = true
-                            com.example.ui.data.remote.ApiClient.apiService.addMikrotikSecret(
-                                areaId, mapOf("name" to addName, "password" to addPassword, "profile" to addProfile)
+                            val payload = mutableMapOf(
+                                "name" to addName.trim(),
+                                "password" to addPassword.trim(),
+                                "profile" to addProfile.ifBlank { "default" }
                             )
+                            if (addRateLimit.isNotBlank()) {
+                                payload["rateLimit"] = addRateLimit.trim()
+                            }
+                            com.example.ui.data.remote.ApiClient.apiService.addMikrotikSecret(areaId, payload)
                             val secrets = com.example.ui.data.remote.ApiClient.apiService.getMikrotikSecrets(areaId)
                             allSecrets.clear()
                             allSecrets.addAll(secrets)
                             showAddDialog = false
                             addName = ""
                             addPassword = ""
+                            addRateLimit = ""
                         } catch(e: Exception) {
                             android.widget.Toast.makeText(context, "Error: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
                         } finally {
@@ -428,10 +487,22 @@ fun SecretCard(
     ) {
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.Person, contentDescription = null, tint = neonCyan, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(secret.name, color = textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Column {
+                        Text(secret.name, color = textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        if (secret.source.isNotBlank()) {
+                            val isRad = secret.source.contains("RADIUS", ignoreCase = true)
+                            val badgeColor = if (isRad) Color(0xFF38BDF8) else Color(0xFF94A3B8)
+                            Text(
+                                text = secret.source,
+                                color = badgeColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -458,9 +529,18 @@ fun SecretCard(
                 Column {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Profile: ${secret.profile}", color = textSecondary, fontSize = 14.sp)
+                    if (secret.rateLimit.isNotBlank()) {
+                        Text("Rate Limit: ${secret.rateLimit}", color = textSecondary, fontSize = 13.sp)
+                    }
                     if (secret.status == "Online") {
-                        Text("IP: ${secret.ipAddress}", color = textSecondary, fontSize = 14.sp)
-                        Text("Uptime: ${secret.uptime}", color = textSecondary, fontSize = 14.sp)
+                        Text("IP: ${secret.ipAddress.ifBlank { "-" }}", color = textSecondary, fontSize = 14.sp)
+                        Text("Uptime: ${secret.uptime.ifBlank { "-" }}", color = textSecondary, fontSize = 14.sp)
+                        if (secret.nasIp.isNotBlank()) {
+                            Text("NAS IP: ${secret.nasIp}", color = textSecondary, fontSize = 12.sp)
+                        }
+                        if (secret.macAddress.isNotBlank()) {
+                            Text("MAC: ${secret.macAddress}", color = textSecondary, fontSize = 12.sp)
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))

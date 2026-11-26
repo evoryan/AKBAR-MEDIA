@@ -13,6 +13,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,15 +37,22 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun MikrotikScreen(
     onBack: () -> Unit,
-    onNavigateToManageSecrets: (String) -> Unit = {}
+    onNavigateToManageSecrets: (String) -> Unit = {},
+    onNavigateToRadiusSettings: () -> Unit = {}
 ) {
     
     var areas by remember { mutableStateOf<List<com.example.ui.screens.Area>>(emptyList()) }
     val statuses = remember { mutableStateMapOf<String, com.example.ui.data.remote.MikrotikStatus?>() }
     val isStatusesLoading = remember { mutableStateMapOf<String, Boolean>() }
     val statusErrors = remember { mutableStateMapOf<String, String?>() }
+    var radiusConfig by remember { mutableStateOf<com.example.ui.data.remote.RadiusConfigDto?>(null) }
 
     LaunchedEffect(Unit) {
+        launch {
+            try {
+                radiusConfig = com.example.ui.data.remote.ApiClient.apiService.getRadiusConfig()
+            } catch (_: Exception) {}
+        }
         try {
             val res = com.example.ui.data.remote.ApiClient.apiService.getAreas()
             val filteredAreas = res.filter { it.routerIp != null && it.routerIp.isNotEmpty() && com.example.ui.data.UserSession.isAreaIdAllowed(it.id) }
@@ -115,6 +125,70 @@ fun MikrotikScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                item {
+                    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                    val radAccent = if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                    val radEnabled = radiusConfig?.enabled == true
+                    val radModeLabel = when (radiusConfig?.mode) {
+                        "radius" -> "Mode RADIUS"
+                        "both" -> "Mode Hybrid"
+                        else -> "Mode MikroTik"
+                    }
+                    val statusColor = if (radEnabled) Color(0xFF22C55E) else Color(0xFF94A3B8)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardBg)
+                            .border(1.dp, radAccent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                            .padding(16.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Dns, contentDescription = null, tint = radAccent, modifier = Modifier.size(36.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text("RADIUS Server (PPPoE)", color = textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                        Text(
+                                            if (radEnabled) "Aktif • $radModeLabel" else "Nonaktif • Tap Pengaturan untuk aktifkan",
+                                            color = statusColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = onNavigateToRadiusSettings,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, radAccent),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = radAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("mikrotik_radius_settings_button")
+                                ) {
+                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pengaturan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = { onNavigateToManageSecrets("RADIUS") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = radAccent, contentColor = Color.White),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("mikrotik_radius_secrets_button")
+                                ) {
+                                    Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Secrets RADIUS", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
                 items(areas) { area ->
                     MikrotikCard(
                         area = area,

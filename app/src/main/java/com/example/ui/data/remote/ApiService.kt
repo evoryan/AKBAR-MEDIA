@@ -93,7 +93,9 @@ data class PembayaranHistoryItem(
     val created_at: String?,
     val customer_name: String?,
     val phone: String?,
-    val area: String?
+    val area: String?,
+    val customer_area: String? = null,
+    val customer_address: String? = null
 )
 
 data class ApiResponse(val message: String, val id: String? = null)
@@ -417,6 +419,9 @@ interface ApiService {
     @GET("api/admins")
     suspend fun getAdmins(): List<AdminUser>
 
+    @GET("api/customers/addresses")
+    suspend fun getCustomerAddresses(): List<String>
+
     @GET("api/categories")
     suspend fun getCategories(): List<CategoryItem>
 
@@ -586,6 +591,40 @@ interface ApiService {
 
     @POST("api/mikrotik/secrets/{id}/delete")
     suspend fun deleteMikrotikSecret(@Path("id") areaId: String, @Body request: Map<String, String>): ApiResponse
+
+    // --- RADIUS SERVER (FreeRADIUS SQL + CoA) ---
+    @GET("api/radius/config")
+    suspend fun getRadiusConfig(): RadiusConfigDto
+
+    @POST("api/radius/config")
+    suspend fun saveRadiusConfig(@Body request: RadiusConfigRequest): RadiusConfigSaveResponse
+
+    @POST("api/radius/test")
+    suspend fun testRadiusConnection(@Body request: RadiusConfigRequest): RadiusTestResponse
+
+    @GET("api/radius/profiles")
+    suspend fun getRadiusProfiles(): List<MikrotikProfile>
+
+    @GET("api/radius/secrets")
+    suspend fun getRadiusSecrets(): List<com.example.ui.screens.PPPoESecret>
+
+    @POST("api/radius/secrets")
+    suspend fun addRadiusSecret(@Body request: Map<String, String>): ApiResponse
+
+    @POST("api/radius/secrets/disable")
+    suspend fun disableRadiusSecret(@Body request: Map<String, String>): ApiResponse
+
+    @POST("api/radius/secrets/enable")
+    suspend fun enableRadiusSecret(@Body request: Map<String, String>): ApiResponse
+
+    @POST("api/radius/secrets/delete")
+    suspend fun deleteRadiusSecret(@Body request: Map<String, String>): ApiResponse
+
+    @POST("api/radius/secrets/disconnect")
+    suspend fun disconnectRadiusSecret(@Body request: Map<String, String>): ApiResponse
+
+    @POST("api/radius/sync-customers")
+    suspend fun syncCustomersToRadius(@Body request: RadiusSyncRequest): RadiusSyncResponse
 
 
 
@@ -879,6 +918,75 @@ data class SaveKmzLayerRequest(
 data class UpdateKmzLayerRequest(
     val name: String? = null,
     val isVisible: Boolean? = null
+)
+
+data class RadiusConfigDto(
+    val enabled: Boolean = false,
+    val mode: String = "mikrotik", // "mikrotik", "radius", "both"
+    val useSameDb: Boolean = true,
+    val dbHost: String = "127.0.0.1",
+    val dbPort: Int = 3306,
+    val dbUser: String = "radius",
+    val dbName: String = "radius",
+    val dbPassword: String = "",
+    val isolirMethod: String = "reject", // "reject", "group"
+    val isolirGroup: String = "ISOLIR",
+    val coaEnabled: Boolean = true,
+    val coaPort: Int = 3799,
+    val coaSecret: String = "",
+    val autoSyncCustomer: Boolean = true,
+    val hasDbPassword: Boolean = false,
+    val hasCoaSecret: Boolean = false
+)
+
+data class RadiusConfigRequest(
+    val enabled: Boolean,
+    val mode: String,
+    val useSameDb: Boolean,
+    val dbHost: String,
+    val dbPort: Int,
+    val dbUser: String,
+    val dbName: String,
+    val dbPassword: String? = null,
+    val isolirMethod: String,
+    val isolirGroup: String,
+    val coaEnabled: Boolean,
+    val coaPort: Int,
+    val coaSecret: String? = null,
+    val autoSyncCustomer: Boolean
+)
+
+data class RadiusConfigSaveResponse(
+    val success: Boolean = true,
+    val message: String = "",
+    val config: RadiusConfigDto? = null
+)
+
+data class RadiusTestResponse(
+    val connected: Boolean = false,
+    val target: String = "",
+    val tablesFound: List<String> = emptyList(),
+    val missingTables: List<String> = emptyList(),
+    val totalSecrets: Int = 0,
+    val activeSessions: Int = 0,
+    val disabledSecrets: Int = 0,
+    val message: String = "",
+    val error: String? = null
+)
+
+data class RadiusSyncRequest(
+    val defaultPassword: String = "123456",
+    val overwriteExisting: Boolean = false
+)
+
+data class RadiusSyncResponse(
+    val success: Boolean = true,
+    val totalCustomers: Int = 0,
+    val created: Int = 0,
+    val updated: Int = 0,
+    val skipped: Int = 0,
+    val isolated: Int = 0,
+    val message: String = ""
 )
 
 

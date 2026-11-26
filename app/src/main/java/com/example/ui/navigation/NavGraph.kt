@@ -177,13 +177,45 @@ fun AkbarMediaNavGraph() {
                     onNavigateToProfile = { navController.navigate(ProfileRoute) },
                     onNavigateToGangguan = { navController.navigate(GangguanRoute) },
                     onNavigateToInfoTenant = { navController.navigate(InfoTenantRoute) },
-                    onNavigateToMap = { navController.navigate(MapRoute) }
+                    onNavigateToMap = { navController.navigate(MapRoute) },
+                    onNavigateToCloudNetwork = { navController.navigate(CloudNetworkRoute) }
                 )
             }
 
             
             composable<JaringanRoute> {
                 com.example.ui.screens.JaringanScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable<CloudNetworkRoute> {
+                com.example.ui.screens.CloudNetworkScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigateToMap = { navController.navigate(MapRoute) },
+                    onNavigateToTopology = { navController.navigate(TopologyRoute) },
+                    onNavigateToWifiAnalyzer = { navController.navigate(WifiAnalyzerRoute) },
+                    onNavigateToAttenuationCalculator = { navController.navigate(AttenuationCalculatorRoute) }
+                )
+            }
+
+            composable<TopologyRoute> {
+                com.example.ui.screens.TopologyScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigateToCustomerDetail = { customerId ->
+                        navController.navigate(CustomerDetailRoute(customerId))
+                    }
+                )
+            }
+
+            composable<WifiAnalyzerRoute> {
+                com.example.ui.screens.WifiAnalyzerScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable<AttenuationCalculatorRoute> {
+                com.example.ui.screens.AttenuationCalculatorScreen(
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -296,7 +328,15 @@ fun AkbarMediaNavGraph() {
             composable<MikrotikRoute> {
                 MikrotikScreen(
                     onBack = { navController.popBackStack() },
-                    onNavigateToManageSecrets = { areaId -> navController.navigate(ManageSecretsRoute(areaId)) }
+                    onNavigateToManageSecrets = { areaId -> navController.navigate(ManageSecretsRoute(areaId)) },
+                    onNavigateToRadiusSettings = { navController.navigate(RadiusSettingsRoute) }
+                )
+            }
+
+            composable<RadiusSettingsRoute> {
+                RadiusSettingsScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigateToRadiusSecrets = { navController.navigate(ManageSecretsRoute(areaId = "RADIUS")) }
                 )
             }
 
@@ -381,6 +421,7 @@ fun AkbarMediaNavGraph() {
                     onNavigateToSinkronisasi = { navController.navigate(SinkronisasiRoute) },
                     onNavigateToBotWa = { navController.navigate(BotWaRoute) },
                     onNavigateToManageTenant = { navController.navigate(ManageTenantRoute) },
+                    onNavigateToRadiusSettings = { navController.navigate(RadiusSettingsRoute) },
                     onLogout = {
                         val context = navController.context
                         com.example.ui.data.UserSession.clearSession(context)

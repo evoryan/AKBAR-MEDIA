@@ -144,3 +144,14 @@ object CollectorDashboardRoute
 object ManageTenantRoute
 @Serializable
 object MapRoute
+@Serializable
+object CloudNetworkRoute
+@Serializable
+object TopologyRoute
+@Serializable
+object WifiAnalyzerRoute
+@Serializable
+object AttenuationCalculatorRoute
+
+@Serializable
+object RadiusSettingsRoute

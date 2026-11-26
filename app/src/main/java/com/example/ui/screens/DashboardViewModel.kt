@@ -37,7 +37,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 db.tagihanDao().getAllTagihan(),
                 db.statusRouterDao().getAllStatusRouter()
             ) { pelangganList, tagihanList, routerStatusList ->
-                val filteredPelanggan = pelangganList.filter { com.example.ui.data.UserSession.isAreaNameAllowed(it.area) && it.status != "TERHAPUS" }
+                val filteredPelanggan = pelangganList.filter { com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) && it.status != "TERHAPUS" }
                 val paidCount = filteredPelanggan.count { it.status.contains("LUNAS", ignoreCase = true) || it.status.contains("SUDAH", ignoreCase = true) }
                 val unpaidCount = (filteredPelanggan.size - paidCount).coerceAtLeast(0)
 

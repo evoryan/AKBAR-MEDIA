@@ -853,15 +853,19 @@ function switchTab(tabId) {
     const allTabs = [
         'dashboard', 'tagihan', 'pelanggan', 'jaringan', 
         'inventaris', 'keuangan', 'gangguan', 'konfigurasi', 
-        'mikrotik-acs', 'map', 'setting'
+        'mikrotik-acs', 'cloud-network', 'map', 'cloud-topology',
+        'cloud-wifi', 'cloud-redaman', 'setting'
     ];
+
+    const isCloudSubTab = ['cloud-network', 'map', 'cloud-topology', 'cloud-wifi', 'cloud-redaman'].includes(tabId);
 
     allTabs.forEach(t => {
         const navEl = document.getElementById(`nav-${t}`);
         const mobEl = document.getElementById(`mob-${t}`);
+        const isActiveNav = (t === tabId) || (t === 'cloud-network' && isCloudSubTab);
         
         if (navEl) {
-            if (t === tabId) {
+            if (isActiveNav) {
                 navEl.className = "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-sm";
             } else {
                 navEl.className = "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-slate-300 hover:bg-slate-800/80 hover:text-white";
@@ -917,6 +921,18 @@ function switchTab(tabId) {
         initAndRenderNetworkMap();
     } else {
         stopMapLivePolling();
+    }
+
+    if (tabId === 'cloud-topology') {
+        loadCloudTopologyData();
+    }
+
+    if (tabId === 'cloud-wifi') {
+        initCloudWifiAnalyzer();
+    }
+
+    if (tabId === 'cloud-redaman') {
+        recalcAttenuationBudget();
     }
 
     if (window.lucide) lucide.createIcons();
@@ -2816,6 +2832,8 @@ async function saveCustomer(e) {
     const odpIdVal = document.getElementById('cust-odpId').value || null;
     const odpPortVal = (document.getElementById('cust-odpPort').value || '').trim();
 
+    const pppoePassVal = (document.getElementById('cust-password')?.value || '').trim();
+
     const payload = {
         name: nameVal,
         phone: document.getElementById('cust-phone').value.trim(),
@@ -2828,6 +2846,7 @@ async function saveCustomer(e) {
         username: effectiveUser,
         pppoeSecret: secretVal,
         pppoe_secret: secretVal,
+        pppoePassword: pppoePassVal,
         packageName: pkgName,
         package_name: pkgName,
         price: formattedPrice,
@@ -4846,61 +4865,364 @@ async function loadAdmins() {
     }
 }
 
+let adminModalAvailableAddresses = [];
+let adminModalSelectedAreas = ['semua'];
+let adminModalSelectedAddresses = [];
+let adminModalAllAddresses = true;
+
+function parseAdminAllowedAddresses(raw) {
+    if (!raw) return [];
+    const str = String(raw).trim();
+    if (!str || str.toLowerCase() === 'semua' || str === '[]') return [];
+    try {
+        const parsed = JSON.parse(str);
+        if (Array.isArray(parsed)) {
+            return [...new Set(parsed.map(v => String(v || '').trim()).filter(v => v && v.toLowerCase() !== 'semua'))];
+        }
+    } catch (_) {}
+    return [...new Set(str.split(/\|\||\r?\n/).map(v => v.trim()).filter(v => v && v.toLowerCase() !== 'semua'))];
+}
+
+function formatAdminAccessBadge(a) {
+    const roleUpper = (a.role || 'ADMIN').toUpperCase();
+    const isAddrCollector = roleUpper === 'COLLECTOR' && String(a.access_type || '').toLowerCase() === 'address';
+    if (isAddrCollector) {
+        const addrs = parseAdminAllowedAddresses(a.allowed_addresses);
+        const label = addrs.length === 0 ? 'Semua Alamat' : addrs.join(', ');
+        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30" title="${radEscapeHtml(label)}">Alamat: ${radEscapeHtml(label.length > 42 ? label.slice(0, 42) + '...' : label)}</span>`;
+    }
+    const rawArea = String(a.area_id || 'semua').trim();
+    if (!rawArea || rawArea.toLowerCase() === 'semua') {
+        return `<span class="text-[11px] text-slate-400">Area: Semua</span>`;
+    }
+    const names = rawArea.split(',').map(id => {
+        const found = (areasList || []).find(ar => String(ar.id) === String(id).trim());
+        return found ? found.name : id.trim();
+    }).filter(Boolean).join(', ');
+    return `<span class="text-[11px] text-cyan-300" title="${radEscapeHtml(names)}">Area: ${radEscapeHtml(names.length > 42 ? names.slice(0, 42) + '...' : names)}</span>`;
+}
+
 function renderAdminsTable() {
     const tbody = document.getElementById('admins-table-body');
     if (!tbody) return;
 
     if (adminsList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="4" class="px-4 py-6 text-center text-slate-500">Belum ada akun admin tambahan.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-slate-500">Belum ada akun admin tambahan.</td></tr>`;
         return;
     }
 
-    tbody.innerHTML = adminsList.map(a => `
+    tbody.innerHTML = adminsList.map(a => {
+        const roleUpper = (a.role || 'ADMIN').toUpperCase();
+        const roleClass = roleUpper === 'COLLECTOR'
+            ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+            : (roleUpper === 'TEKNISI' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-blue-500/10 text-blue-400 border-blue-500/20');
+        const safeIdAttr = radEscapeHtml(String(a.id));
+        return `
         <tr class="hover:bg-slate-800/40 text-xs">
-            <td class="px-4 py-3 font-bold text-white">${a.name || '-'}</td>
-            <td class="px-4 py-3 font-mono text-slate-300">${a.username || '-'}</td>
+            <td class="px-4 py-3 font-bold text-white">${radEscapeHtml(a.name || '-')}</td>
+            <td class="px-4 py-3 font-mono text-slate-300">${radEscapeHtml(a.username || '-')}</td>
             <td class="px-4 py-3">
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">${(a.role || 'ADMIN').toUpperCase()}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${roleClass}">${radEscapeHtml(roleUpper)}</span>
             </td>
+            <td class="px-4 py-3">${formatAdminAccessBadge(a)}</td>
             <td class="px-4 py-3 text-right">
-                <button onclick="deleteAdmin(${a.id})" class="text-rose-400 hover:text-rose-300 p-1">
-                    <i data-lucide="trash-2" class="w-4 h-4"></i>
-                </button>
+                <div class="inline-flex items-center gap-1">
+                    <button data-admin-id="${safeIdAttr}" onclick="openEditAdminModal(this.dataset.adminId)" class="text-cyan-400 hover:text-cyan-300 p-1" title="Edit Akun & Hak Akses">
+                        <i data-lucide="edit-3" class="w-4 h-4"></i>
+                    </button>
+                    <button data-admin-id="${safeIdAttr}" onclick="deleteAdmin(this.dataset.adminId)" class="text-rose-400 hover:text-rose-300 p-1" title="Hapus Akun">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                </div>
             </td>
-        </tr>
-    `).join('');
+        </tr>`;
+    }).join('');
 
     if (window.lucide) lucide.createIcons();
 }
 
+async function loadAdminCustomerAddresses() {
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/customers/addresses`);
+        if (res.ok) {
+            const list = await res.json();
+            adminModalAvailableAddresses = Array.isArray(list) ? list : [];
+        }
+    } catch (_) {
+        adminModalAvailableAddresses = [];
+    }
+    renderAdminAddressCheckboxes();
+}
+
+function renderAdminAreaCheckboxes() {
+    const box = document.getElementById('adm-area-checkbox-list');
+    if (!box) return;
+    const isAll = adminModalSelectedAreas.length === 0 || adminModalSelectedAreas.includes('semua');
+    const items = [
+        `<label class="flex items-center gap-2 cursor-pointer py-1">
+            <input type="checkbox" ${isAll ? 'checked' : ''} onchange="toggleAdminAreaOption('semua', this.checked)" class="rounded border-slate-700 bg-slate-800 text-cyan-500">
+            <span class="font-semibold text-white">Semua Area</span>
+        </label>`
+    ];
+    (areasList || []).forEach(ar => {
+        const arId = String(ar.id);
+        const checked = !isAll && adminModalSelectedAreas.includes(arId);
+        items.push(`
+            <label class="flex items-center gap-2 cursor-pointer py-1">
+                <input type="checkbox" ${checked ? 'checked' : ''} data-area-id="${radEscapeHtml(arId)}" onchange="toggleAdminAreaOption(this.dataset.areaId, this.checked)" class="rounded border-slate-700 bg-slate-800 text-cyan-500">
+                <span>${radEscapeHtml(ar.name || arId)}</span>
+            </label>
+        `);
+    });
+    box.innerHTML = items.join('');
+}
+
+function toggleAdminAreaOption(areaId, checked) {
+    if (areaId === 'semua') {
+        adminModalSelectedAreas = ['semua'];
+    } else {
+        let next = adminModalSelectedAreas.filter(id => id !== 'semua');
+        if (checked) {
+            if (!next.includes(areaId)) next.push(areaId);
+        } else {
+            next = next.filter(id => id !== areaId);
+        }
+        adminModalSelectedAreas = next.length > 0 ? next : ['semua'];
+    }
+    renderAdminAreaCheckboxes();
+}
+
+function renderAdminAddressCheckboxes() {
+    const box = document.getElementById('adm-address-checkbox-list');
+    const badge = document.getElementById('adm-address-count-badge');
+    if (!box) return;
+
+    const search = (document.getElementById('adm-address-search')?.value || '').trim().toLowerCase();
+    const combinedMap = new Map();
+    [...adminModalAvailableAddresses, ...adminModalSelectedAddresses].forEach(a => {
+        const clean = String(a || '').trim();
+        if (!clean || clean.toLowerCase() === 'semua') return;
+        const key = clean.toLowerCase();
+        if (!combinedMap.has(key)) combinedMap.set(key, clean);
+    });
+    const combined = Array.from(combinedMap.values())
+        .sort((a, b) => a.localeCompare(b, 'id'))
+        .filter(a => !search || a.toLowerCase().includes(search));
+
+    const isAll = adminModalAllAddresses || adminModalSelectedAddresses.length === 0;
+    if (badge) {
+        badge.textContent = isAll ? 'Semua Alamat' : `${adminModalSelectedAddresses.length} alamat dipilih`;
+    }
+
+    const htmlParts = [
+        `<label class="flex items-center gap-2 cursor-pointer py-1 border-b border-slate-800 pb-2">
+            <input type="checkbox" ${isAll ? 'checked' : ''} onchange="toggleAdminAddressOption('semua', this.checked)" class="rounded border-slate-700 bg-slate-800 text-purple-500">
+            <span class="font-semibold text-white">Semua Alamat</span>
+        </label>`
+    ];
+
+    if (combined.length === 0) {
+        htmlParts.push(`<p class="text-[11px] text-slate-500 py-2">Belum ada alamat pelanggan terdeteksi. Ketik alamat / dusun / RT pada kolom di atas lalu klik + Tambah.</p>`);
+    } else {
+        combined.forEach(addr => {
+            const checked = !isAll && adminModalSelectedAddresses.some(s => s.toLowerCase() === addr.toLowerCase());
+            htmlParts.push(`
+                <label class="flex items-center gap-2 cursor-pointer py-1">
+                    <input type="checkbox" ${checked ? 'checked' : ''} data-addr="${radEscapeHtml(addr)}" onchange="toggleAdminAddressOption(this.dataset.addr, this.checked)" class="rounded border-slate-700 bg-slate-800 text-purple-500">
+                    <span>${radEscapeHtml(addr)}</span>
+                </label>
+            `);
+        });
+    }
+    box.innerHTML = htmlParts.join('');
+}
+
+function toggleAdminAddressOption(addr, checked) {
+    if (addr === 'semua') {
+        adminModalAllAddresses = true;
+        adminModalSelectedAddresses = [];
+    } else {
+        if (adminModalAllAddresses) {
+            adminModalAllAddresses = false;
+            adminModalSelectedAddresses = checked ? [addr] : [];
+        } else {
+            if (checked) {
+                if (!adminModalSelectedAddresses.some(s => s.toLowerCase() === addr.toLowerCase())) {
+                    adminModalSelectedAddresses.push(addr);
+                }
+            } else {
+                adminModalSelectedAddresses = adminModalSelectedAddresses.filter(s => s.toLowerCase() !== addr.toLowerCase());
+            }
+        }
+        if (adminModalSelectedAddresses.length === 0) {
+            adminModalAllAddresses = true;
+        }
+    }
+    renderAdminAddressCheckboxes();
+}
+
+function addCustomAdminAddress() {
+    const input = document.getElementById('adm-custom-address');
+    if (!input) return;
+    const val = input.value.trim();
+    if (!val) return;
+    if (!adminModalAvailableAddresses.some(a => a.toLowerCase() === val.toLowerCase())) {
+        adminModalAvailableAddresses.push(val);
+    }
+    if (!adminModalSelectedAddresses.some(a => a.toLowerCase() === val.toLowerCase())) {
+        adminModalSelectedAddresses.push(val);
+    }
+    adminModalAllAddresses = false;
+    input.value = '';
+    renderAdminAddressCheckboxes();
+}
+
+function setAdminAccessType(type) {
+    const cleanType = type === 'address' ? 'address' : 'area';
+    const hidden = document.getElementById('adm-access-type');
+    if (hidden) hidden.value = cleanType;
+
+    const btnArea = document.getElementById('adm-btn-access-area');
+    const btnAddr = document.getElementById('adm-btn-access-address');
+    const wrapArea = document.getElementById('adm-area-access-wrap');
+    const wrapAddr = document.getElementById('adm-address-access-wrap');
+    const role = (document.getElementById('adm-role')?.value || 'ADMIN').toUpperCase();
+
+    if (btnArea && btnAddr) {
+        if (cleanType === 'address') {
+            btnArea.className = 'px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200';
+            btnAddr.className = 'px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-purple-500/20 border-purple-500 text-purple-300';
+        } else {
+            btnArea.className = 'px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-cyan-500/15 border-cyan-500 text-cyan-300';
+            btnAddr.className = 'px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200';
+        }
+    }
+    if (wrapArea && wrapAddr) {
+        const showAddr = role === 'COLLECTOR' && cleanType === 'address';
+        wrapAddr.classList.toggle('hidden', !showAddr);
+        wrapArea.classList.toggle('hidden', showAddr);
+    }
+}
+
+function onAdminRoleChanged() {
+    const role = (document.getElementById('adm-role')?.value || 'ADMIN').toUpperCase();
+    const wrapToggle = document.getElementById('adm-collector-access-type-wrap');
+    if (wrapToggle) {
+        wrapToggle.classList.toggle('hidden', role !== 'COLLECTOR');
+    }
+    if (role !== 'COLLECTOR') {
+        setAdminAccessType('area');
+    } else {
+        setAdminAccessType(document.getElementById('adm-access-type')?.value || 'area');
+    }
+}
+
 function openAddAdminModal() {
     document.getElementById('form-admin').reset();
+    document.getElementById('adm-id').value = '';
+    document.getElementById('adm-access-type').value = 'area';
+    const titleEl = document.getElementById('modal-admin-title');
+    if (titleEl) titleEl.innerHTML = `<i data-lucide="user-plus" class="w-5 h-5 text-emerald-400"></i> Tambah Akun Admin / Operator`;
+    const pwdInput = document.getElementById('adm-password');
+    const pwdLabel = document.getElementById('adm-password-label');
+    if (pwdInput) pwdInput.required = true;
+    if (pwdLabel) pwdLabel.textContent = 'PASSWORD';
+    const submitBtn = document.getElementById('adm-submit-btn');
+    if (submitBtn) submitBtn.textContent = 'Simpan Admin';
+
+    adminModalSelectedAreas = ['semua'];
+    adminModalSelectedAddresses = [];
+    adminModalAllAddresses = true;
+    renderAdminAreaCheckboxes();
+    onAdminRoleChanged();
+    loadAdminCustomerAddresses();
     openModal('modal-admin');
+    if (window.lucide) lucide.createIcons();
+}
+
+function openEditAdminModal(id) {
+    const admin = (adminsList || []).find(a => String(a.id) === String(id));
+    if (!admin) return;
+    document.getElementById('form-admin').reset();
+    document.getElementById('adm-id').value = String(admin.id);
+    document.getElementById('adm-name').value = admin.name || '';
+    document.getElementById('adm-username').value = admin.username || '';
+    document.getElementById('adm-password').value = '';
+    const roleSel = document.getElementById('adm-role');
+    if (roleSel) {
+        const targetRole = (admin.role || 'ADMIN').toUpperCase();
+        roleSel.value = targetRole;
+    }
+
+    const titleEl = document.getElementById('modal-admin-title');
+    if (titleEl) titleEl.innerHTML = `<i data-lucide="user-cog" class="w-5 h-5 text-cyan-400"></i> Edit Akun & Hak Akses`;
+    const pwdInput = document.getElementById('adm-password');
+    const pwdLabel = document.getElementById('adm-password-label');
+    if (pwdInput) pwdInput.required = false;
+    if (pwdLabel) pwdLabel.textContent = 'PASSWORD (KOSONGKAN JIKA TETAP)';
+    const submitBtn = document.getElementById('adm-submit-btn');
+    if (submitBtn) submitBtn.textContent = 'Perbarui Akun';
+
+    const rawArea = String(admin.area_id || 'semua').trim();
+    adminModalSelectedAreas = (!rawArea || rawArea.toLowerCase() === 'semua')
+        ? ['semua']
+        : rawArea.split(',').map(v => v.trim()).filter(Boolean);
+
+    const parsedAddrs = parseAdminAllowedAddresses(admin.allowed_addresses);
+    adminModalSelectedAddresses = parsedAddrs;
+    adminModalAllAddresses = parsedAddrs.length === 0;
+
+    const accessType = ((admin.role || '').toUpperCase() === 'COLLECTOR' && String(admin.access_type || '').toLowerCase() === 'address')
+        ? 'address'
+        : 'area';
+    document.getElementById('adm-access-type').value = accessType;
+
+    renderAdminAreaCheckboxes();
+    onAdminRoleChanged();
+    setAdminAccessType(accessType);
+    loadAdminCustomerAddresses();
+    openModal('modal-admin');
+    if (window.lucide) lucide.createIcons();
 }
 
 async function saveNewAdmin(e) {
     e.preventDefault();
+    const editId = (document.getElementById('adm-id')?.value || '').trim();
+    const role = document.getElementById('adm-role').value;
+    const accessType = (role === 'COLLECTOR' && document.getElementById('adm-access-type')?.value === 'address') ? 'address' : 'area';
+    const areaIdStr = (adminModalSelectedAreas.length === 0 || adminModalSelectedAreas.includes('semua'))
+        ? 'semua'
+        : adminModalSelectedAreas.join(',');
+    const allowedAddressesStr = (accessType === 'address' && !adminModalAllAddresses && adminModalSelectedAddresses.length > 0)
+        ? JSON.stringify(adminModalSelectedAddresses)
+        : 'semua';
+
     const payload = {
         name: document.getElementById('adm-name').value.trim(),
         username: document.getElementById('adm-username').value.trim(),
         password: document.getElementById('adm-password').value.trim(),
-        role: document.getElementById('adm-role').value
+        role,
+        area_id: areaIdStr,
+        access_type: accessType,
+        allowed_addresses: allowedAddressesStr
     };
 
-    showLoading(true, 'Menyimpan admin baru...');
+    const isEdit = editId.length > 0;
+    showLoading(true, isEdit ? 'Memperbarui akun...' : 'Menyimpan admin baru...');
     try {
-        const res = await fetch(`${API_BASE_URL}/api/admins`, {
-            method: 'POST',
+        const res = await fetch(isEdit ? `${API_BASE_URL}/api/admins/${encodeURIComponent(editId)}` : `${API_BASE_URL}/api/admins`, {
+            method: isEdit ? 'PUT' : 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
 
         if (res.ok) {
-            showToast('Akun admin berhasil ditambahkan!', 'success');
+            showToast(isEdit ? 'Akun dan hak akses berhasil diperbarui!' : 'Akun admin berhasil ditambahkan!', 'success');
             closeModal('modal-admin');
             await loadAdmins();
         } else {
-            showToast('Gagal menambahkan admin.', 'error');
+            const err = await res.json().catch(() => ({}));
+            showToast(err.error || 'Gagal menyimpan data akun.', 'error');
         }
     } catch (e) {
         showToast('Koneksi server gagal.', 'error');
@@ -4908,6 +5230,16 @@ async function saveNewAdmin(e) {
         showLoading(false);
     }
 }
+
+window.openAddAdminModal = openAddAdminModal;
+window.openEditAdminModal = openEditAdminModal;
+window.onAdminRoleChanged = onAdminRoleChanged;
+window.setAdminAccessType = setAdminAccessType;
+window.toggleAdminAreaOption = toggleAdminAreaOption;
+window.renderAdminAddressCheckboxes = renderAdminAddressCheckboxes;
+window.toggleAdminAddressOption = toggleAdminAddressOption;
+window.addCustomAdminAddress = addCustomAdminAddress;
+window.saveNewAdmin = saveNewAdmin;
 
 async function deleteAdmin(id) {
     if (!confirm('Hapus akun admin ini?')) return;
@@ -5416,9 +5748,11 @@ function populateAreasDropdowns() {
 
     const mktSecretArea = document.getElementById('mkt-secret-area');
     if (mktSecretArea) {
-        mktSecretArea.innerHTML = optionsWithId;
+        mktSecretArea.innerHTML = '<option value="RADIUS">RADIUS Server (FreeRADIUS SQL)</option>' + optionsWithId;
         if (!activeSecretAreaId && areasList.length > 0) {
             activeSecretAreaId = areasList[0].id;
+        }
+        if (activeSecretAreaId) {
             mktSecretArea.value = activeSecretAreaId;
         }
     }
@@ -5434,7 +5768,7 @@ function populateAreasDropdowns() {
 
     const secretModalArea = document.getElementById('secret-area-id');
     if (secretModalArea) {
-        secretModalArea.innerHTML = optionsWithId;
+        secretModalArea.innerHTML = '<option value="RADIUS">RADIUS Server (FreeRADIUS SQL)</option>' + optionsWithId;
     }
 
     const acsEditAreaSelect = document.getElementById('acs-edit-area-select');
@@ -5640,10 +5974,12 @@ function switchMikrotikSubTab(subTab) {
     const tabSecrets = document.getElementById('mkt-subtab-secrets');
     const tabRouters = document.getElementById('mkt-subtab-routers');
     const tabAcs = document.getElementById('mkt-subtab-acs');
+    const tabRadius = document.getElementById('mkt-subtab-radius');
 
     const btnSecrets = document.getElementById('btn-mkt-subtab-secrets');
     const btnRouters = document.getElementById('btn-mkt-subtab-routers');
     const btnAcs = document.getElementById('btn-mkt-subtab-acs');
+    const btnRadius = document.getElementById('btn-mkt-subtab-radius');
 
     const activeBtnClass = "px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 bg-cyan-500/20 text-cyan-400 border border-cyan-500/30";
     const inactiveBtnClass = "px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-400 hover:text-white";
@@ -5651,13 +5987,18 @@ function switchMikrotikSubTab(subTab) {
     if (tabSecrets) tabSecrets.classList.toggle('hidden', subTab !== 'secrets');
     if (tabRouters) tabRouters.classList.toggle('hidden', subTab !== 'routers');
     if (tabAcs) tabAcs.classList.toggle('hidden', subTab !== 'acs');
+    if (tabRadius) {
+        tabRadius.classList.toggle('hidden', subTab !== 'radius');
+        if (subTab === 'radius') tabRadius.classList.add('flex');
+    }
 
     if (btnSecrets) btnSecrets.className = subTab === 'secrets' ? activeBtnClass : inactiveBtnClass;
     if (btnRouters) btnRouters.className = subTab === 'routers' ? activeBtnClass : inactiveBtnClass;
     if (btnAcs) btnAcs.className = subTab === 'acs' ? activeBtnClass : inactiveBtnClass;
+    if (btnRadius) btnRadius.className = subTab === 'radius' ? activeBtnClass : inactiveBtnClass;
 
     if (subTab === 'secrets') {
-        if (areasList.length > 0 && mikrotikSecretsList.length === 0) {
+        if (mikrotikSecretsList.length === 0) {
             loadMikrotikSecrets(activeSecretAreaId);
         }
     } else if (subTab === 'routers') {
@@ -5665,6 +6006,8 @@ function switchMikrotikSubTab(subTab) {
         loadRouterStatusForSelectedArea(activeRouterAreaId);
     } else if (subTab === 'acs') {
         loadAcsDevices();
+    } else if (subTab === 'radius') {
+        loadRadiusConfigAndSecrets();
     }
     if (window.lucide) lucide.createIcons();
 }
@@ -6051,6 +6394,14 @@ function renderMikrotikSecrets(secrets) {
             `;
         }
 
+        const srcLabel = radEscapeHtml(s.source || 'MIKROTIK');
+        const isRadSrc = String(s.source || '').toUpperCase().includes('RADIUS');
+        const safeName = radEscapeHtml(s.name || '');
+        const safeNameJs = JSON.stringify(String(s.name || '')).replace(/"/g, '&quot;');
+        const safeProfile = radEscapeHtml(s.profile || 'default');
+        const safeIp = radEscapeHtml(s.ipAddress || '-');
+        const safeUptime = radEscapeHtml(s.uptime || '-');
+
         return `
             <tr class="hover:bg-slate-800/40 transition">
                 <td class="px-5 py-4">
@@ -6059,8 +6410,11 @@ function renderMikrotikSecrets(secrets) {
                             <i data-lucide="user" class="w-4 h-4"></i>
                         </div>
                         <div>
-                            <p class="font-bold text-white text-sm">${s.name}</p>
-                            <p class="text-[10px] text-slate-500">Service: pppoe</p>
+                            <div class="flex items-center gap-2">
+                                <p class="font-bold text-white text-sm">${safeName}</p>
+                                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${isRadSrc ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700'}">${srcLabel}</span>
+                            </div>
+                            <p class="text-[10px] text-slate-500">Service: pppoe${s.rateLimit ? ' • Limit: ' + radEscapeHtml(s.rateLimit) : ''}</p>
                         </div>
                     </div>
                 </td>
@@ -6069,13 +6423,13 @@ function renderMikrotikSecrets(secrets) {
                 </td>
                 <td class="px-5 py-4">
                     <span class="text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
-                        ${s.profile || 'default'}
+                        ${safeProfile}
                     </span>
                 </td>
                 <td class="px-5 py-4 text-xs">
                     ${isOnline ? `
-                        <p class="font-mono text-emerald-400 font-semibold">${s.ipAddress || '-'}</p>
-                        <p class="text-slate-400 text-[11px]">Uptime: ${s.uptime || '-'}</p>
+                        <p class="font-mono text-emerald-400 font-semibold">${safeIp}</p>
+                        <p class="text-slate-400 text-[11px]">Uptime: ${safeUptime}</p>
                     ` : `
                         <span class="text-slate-500 text-xs">-</span>
                     `}
@@ -6083,22 +6437,22 @@ function renderMikrotikSecrets(secrets) {
                 <td class="px-5 py-4 text-right">
                     <div class="flex items-center justify-end gap-1.5">
                         ${isDisabled ? `
-                            <button onclick="toggleSecretStatus('${s.name}', 'Disabled')" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Aktifkan Akun">
+                            <button onclick="toggleSecretStatus(${safeNameJs}, 'Disabled')" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Aktifkan Akun">
                                 <i data-lucide="check-circle" class="w-3.5 h-3.5"></i> Enable
                             </button>
                         ` : `
-                            <button onclick="toggleSecretStatus('${s.name}', 'Enabled')" class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Isolir / Nonaktifkan Akun">
+                            <button onclick="toggleSecretStatus(${safeNameJs}, 'Enabled')" class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Isolir / Nonaktifkan Akun">
                                 <i data-lucide="slash" class="w-3.5 h-3.5"></i> Disable
                             </button>
                         `}
 
                         ${isOnline ? `
-                            <button onclick="kickActiveSecret('${s.name}')" class="px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Putus Sesi Aktif">
+                            <button onclick="kickActiveSecret(${safeNameJs})" class="px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold flex items-center gap-1 transition" title="Putus Sesi Aktif">
                                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Kick
                             </button>
                         ` : ''}
 
-                        <button onclick="deleteMikrotikSecret('${s.name}')" class="p-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 border border-slate-700 hover:border-rose-500/30 transition" title="Hapus Secret dari Router">
+                        <button onclick="deleteMikrotikSecret(${safeNameJs})" class="p-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 border border-slate-700 hover:border-rose-500/30 transition" title="Hapus Secret">
                             <i data-lucide="trash-2" class="w-4 h-4"></i>
                         </button>
                     </div>
@@ -6111,12 +6465,12 @@ function renderMikrotikSecrets(secrets) {
 }
 
 function openAddSecretModal() {
+    document.getElementById('form-add-secret').reset();
     const sel = document.getElementById('secret-area-id');
     if (sel) {
-        sel.value = activeSecretAreaId || (areasList[0] ? areasList[0].id : '');
+        sel.value = activeSecretAreaId || (areasList[0] ? areasList[0].id : 'RADIUS');
         onModalSecretAreaChanged();
     }
-    document.getElementById('form-add-secret').reset();
     openModal('modal-add-secret');
 }
 
@@ -6128,25 +6482,31 @@ async function submitAddSecret(e) {
     const profile = document.getElementById('secret-profile').value;
 
     if (!areaId) {
-        showToast('Area router harus dipilih.', 'error');
+        showToast('Area router atau RADIUS harus dipilih.', 'error');
         return;
     }
 
-    showLoading(true, 'Menambahkan secret ke router Mikrotik...');
+    const isRadiusTarget = String(areaId).toUpperCase() === 'RADIUS';
+    showLoading(true, isRadiusTarget ? 'Menambahkan secret ke RADIUS Server...' : 'Menambahkan secret ke router Mikrotik...');
     try {
-        const res = await fetch(`${API_BASE_URL}/api/mikrotik/secrets/${areaId}`, {
+        const res = await fetch(`${API_BASE_URL}/api/mikrotik/secrets/${encodeURIComponent(areaId)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, password, profile })
         });
 
         if (res.ok) {
-            showToast(`Secret '${name}' berhasil ditambahkan ke Mikrotik!`, 'success');
+            showToast(`Secret '${name}' berhasil ditambahkan ke ${isRadiusTarget ? 'RADIUS Server' : 'Mikrotik'}!`, 'success');
             closeModal('modal-add-secret');
-            await loadMikrotikSecrets(areaId);
+            if (isRadiusTarget || currentMikrotikSubTab === 'radius') {
+                await loadRadiusSecrets();
+            }
+            if (activeSecretAreaId && (activeSecretAreaId === areaId || currentMikrotikSubTab === 'secrets')) {
+                await loadMikrotikSecrets(activeSecretAreaId);
+            }
         } else {
             const err = await res.json().catch(() => ({}));
-            showToast(err.error || 'Gagal menambahkan secret ke router.', 'error');
+            showToast(err.error || 'Gagal menambahkan secret.', 'error');
         }
     } catch (e) {
         showToast('Koneksi server gagal.', 'error');
@@ -7864,6 +8224,1524 @@ window.cancelMapPickMode = cancelMapPickMode;
 window.promptSetMapCoordinates = promptSetMapCoordinates;
 window.toggleMapLiveAuto = toggleMapLiveAuto;
 window.focusMyLocationOnMap = focusMyLocationOnMap;
+
+// ================= CLOUD NETWORK HUB & MODULES =================
+
+function cloudEscapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function openCloudNetworkSubView(subView) {
+    if (subView === 'map') {
+        switchTab('map');
+    } else if (subView === 'topology') {
+        switchTab('cloud-topology');
+    } else if (subView === 'wifi') {
+        switchTab('cloud-wifi');
+    } else if (subView === 'redaman') {
+        switchTab('cloud-redaman');
+    } else {
+        switchTab('cloud-network');
+    }
+}
+
+// --- MODULE 1: TOPOLOGI JARINGAN FTTH (ICONIC TREE) ---
+let topologyCollapsedIds = new Set();
+let topologyShowCustomers = true;
+let topologyCanvasLight = true;
+let topologySelectedNodeId = null;
+let topologyNodeMap = {};
+let topologyRootNode = null;
+let topologyPanX = 0;
+let topologyPanY = 20;
+let topologyScale = 1;
+let topologyPanBound = false;
+let topologyDragMoved = false;
+
+function getTopoHardwareSvg(kind, status, isLight) {
+    const face = isLight ? '#1e2430' : '#0f172a';
+    const top = isLight ? '#e5e9f0' : '#334155';
+    const stroke = isLight ? '#cbd5e1' : '#475569';
+    if (kind === 'CLOUD') {
+        return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+            <circle cx="32" cy="22" r="18" fill="rgba(2,132,199,0.12)" stroke="#0284c7" stroke-width="2"/>
+            <ellipse cx="32" cy="22" rx="8.5" ry="18" fill="none" stroke="#0284c7" stroke-width="1.5"/>
+            <line x1="14" y1="22" x2="50" y2="22" stroke="#0284c7" stroke-width="1.5"/>
+            <line x1="17" y1="13" x2="47" y2="13" stroke="#0284c7" stroke-width="1.2"/>
+            <line x1="17" y1="31" x2="47" y2="31" stroke="#0284c7" stroke-width="1.2"/>
+        </svg>`;
+    }
+    if (kind === 'AREA') {
+        return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+            <polygon points="10,13 54,13 60,24 4,24" fill="${top}" stroke="${stroke}" stroke-width="1"/>
+            <rect x="4" y="24" width="56" height="12" rx="2" fill="${face}"/>
+            <text x="32" y="21" text-anchor="middle" font-size="8" font-weight="800" fill="#0f172a">R</text>
+            <circle cx="11" cy="30" r="2" fill="#38bdf8"/>
+            <circle cx="20" cy="30" r="1.6" fill="#10b981"/>
+            <circle cx="26" cy="30" r="1.6" fill="#10b981"/>
+            <circle cx="32" cy="30" r="1.6" fill="#10b981"/>
+            <circle cx="38" cy="30" r="1.6" fill="#10b981"/>
+            <circle cx="44" cy="30" r="1.6" fill="#64748b"/>
+        </svg>`;
+    }
+    if (kind === 'ODC') {
+        return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+            <polygon points="6,15 58,15 62,25 2,25" fill="${top}" stroke="${stroke}" stroke-width="1"/>
+            <rect x="2" y="25" width="60" height="12" rx="2" fill="${face}"/>
+            <text x="32" y="22" text-anchor="middle" font-size="7.5" font-weight="800" fill="#6b21a8">ODC</text>
+            <circle cx="8" cy="31" r="2.2" fill="#a855f7"/>
+            <rect x="14" y="28" width="4" height="5" fill="#10b981" rx="0.6"/>
+            <rect x="20" y="28" width="4" height="5" fill="#38bdf8" rx="0.6"/>
+            <rect x="26" y="28" width="4" height="5" fill="#10b981" rx="0.6"/>
+            <rect x="32" y="28" width="4" height="5" fill="#38bdf8" rx="0.6"/>
+            <rect x="38" y="28" width="4" height="5" fill="#10b981" rx="0.6"/>
+            <rect x="44" y="28" width="4" height="5" fill="#38bdf8" rx="0.6"/>
+            <rect x="50" y="28" width="4" height="5" fill="#10b981" rx="0.6"/>
+        </svg>`;
+    }
+    if (kind === 'RASIO') {
+        return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+            <polygon points="13,11 51,11 56,24 8,24" fill="rgba(245,158,11,0.2)" stroke="#f59e0b" stroke-width="1.4"/>
+            <rect x="8" y="24" width="48" height="12" rx="3" fill="${face}"/>
+            <line x1="32" y1="13" x2="32" y2="18" stroke="#d97706" stroke-width="1.8"/>
+            <line x1="32" y1="18" x2="22" y2="22" stroke="#d97706" stroke-width="1.8"/>
+            <line x1="32" y1="18" x2="42" y2="22" stroke="#d97706" stroke-width="1.8"/>
+            <circle cx="22" cy="30" r="2.2" fill="#f59e0b"/>
+            <circle cx="42" cy="30" r="2.2" fill="#10b981"/>
+        </svg>`;
+    }
+    if (kind === 'ODP') {
+        return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+            <polygon points="12,11 52,11 57,24 7,24" fill="rgba(59,130,246,0.18)" stroke="#3b82f6" stroke-width="1.4"/>
+            <rect x="7" y="24" width="50" height="12" rx="3" fill="${face}"/>
+            <text x="32" y="20" text-anchor="middle" font-size="7" font-weight="800" fill="#1d4ed8">ODP</text>
+            <circle cx="19" cy="30" r="1.9" fill="#60a5fa"/>
+            <circle cx="28" cy="30" r="1.9" fill="#60a5fa"/>
+            <circle cx="37" cy="30" r="1.9" fill="#60a5fa"/>
+            <circle cx="46" cy="30" r="1.9" fill="#60a5fa"/>
+        </svg>`;
+    }
+    const stCol = status === 'ONLINE' ? '#10b981' : status === 'ISOLIR' ? '#ef4444' : '#f97316';
+    const antCol = isLight ? '#475569' : '#94a3b8';
+    return `<svg viewBox="0 0 64 44" class="w-16 h-11">
+        <line x1="18" y1="16" x2="15" y2="5" stroke="${antCol}" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="46" y1="16" x2="49" y2="5" stroke="${antCol}" stroke-width="2.2" stroke-linecap="round"/>
+        <polygon points="13,15 51,15 56,25 8,25" fill="${top}" stroke="${stCol}" stroke-width="1.3"/>
+        <rect x="8" y="25" width="48" height="12" rx="3" fill="${face}"/>
+        <circle cx="16" cy="31" r="2.5" fill="${stCol}"/>
+        <circle cx="25" cy="31" r="2" fill="${stCol}"/>
+        <circle cx="34" cy="31" r="2" fill="#38bdf8"/>
+    </svg>`;
+}
+
+function resolveTopologyCustomerTelemetry(c) {
+    const secretKey = String(c.pppoeSecret || c.pppoe_secret || c.username || '').trim().toLowerCase();
+    const userKey = String(c.username || '').trim().toLowerCase();
+    const snKey = String(c.snModem || c.sn_modem || '').trim().toLowerCase();
+    const sec = mapLivePppoeMap[secretKey] || mapLivePppoeMap[userKey] || null;
+    const acs = mapLiveAcsMap[secretKey] || mapLiveAcsMap[userKey] || (snKey ? mapLiveAcsMap[snKey] : null) || null;
+    const stUpper = String(c.status || '').toUpperCase();
+    const secStatus = sec ? String(sec.status || '').toLowerCase() : '';
+
+    let status = 'OFFLINE';
+    if (stUpper.includes('ISOLIR') || secStatus === 'disabled') {
+        status = 'ISOLIR';
+    } else if (secStatus === 'online' || (acs && acs.isOnline === true)) {
+        status = 'ONLINE';
+    } else {
+        status = 'OFFLINE';
+    }
+    return { status, sec, acs };
+}
+
+async function loadCloudTopologyData() {
+    const areaSelect = document.getElementById('topo-filter-area');
+    if (areaSelect) {
+        const prev = areaSelect.value;
+        const areaNames = [...new Set((areasList || []).map(a => a.name).filter(Boolean))];
+        areaSelect.innerHTML = '<option value="">Semua Area</option>' +
+            areaNames.map(n => `<option value="${cloudEscapeHtml(n)}">${cloudEscapeHtml(n)}</option>`).join('');
+        if (areaNames.includes(prev)) areaSelect.value = prev;
+    }
+
+    try {
+        await Promise.all([
+            loadOdcList(),
+            loadOdpList(),
+            loadRasioList(),
+            loadCustomersData(),
+            loadMapRealtimeTelemetry()
+        ]);
+    } catch (e) {
+        console.warn('Cloud topology refresh error:', e);
+    }
+
+    const updatedEl = document.getElementById('topo-last-updated');
+    if (updatedEl) {
+        updatedEl.innerText = `Diperbarui pada: ${new Date().toLocaleString('id-ID', { hour12: false })}`;
+    }
+    renderCloudTopologyTree(true);
+}
+
+function applyTopologyStageTransform() {
+    const stage = document.getElementById('topo-stage');
+    if (stage) {
+        stage.style.transform = `translate(${topologyPanX}px, ${topologyPanY}px) scale(${topologyScale})`;
+    }
+}
+
+function bindTopologyPanZoomEvents() {
+    if (topologyPanBound) return;
+    const vp = document.getElementById('topo-viewport');
+    if (!vp) return;
+    topologyPanBound = true;
+
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let origPanX = 0;
+    let origPanY = 0;
+
+    vp.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        dragging = true;
+        topologyDragMoved = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        origPanX = topologyPanX;
+        origPanY = topologyPanY;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) topologyDragMoved = true;
+        topologyPanX = origPanX + dx;
+        topologyPanY = origPanY + dy;
+        applyTopologyStageTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (dragging) {
+            dragging = false;
+            setTimeout(() => { topologyDragMoved = false; }, 50);
+        }
+    });
+
+    vp.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const rect = vp.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const oldScale = topologyScale;
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const newScale = Math.min(2.2, Math.max(0.3, oldScale * factor));
+        const ratio = newScale / oldScale;
+        topologyPanX = cx - (cx - topologyPanX) * ratio;
+        topologyPanY = cy - (cy - topologyPanY) * ratio;
+        topologyScale = newScale;
+        applyTopologyStageTransform();
+    }, { passive: false });
+}
+
+function fitCloudTopologyView() {
+    const vp = document.getElementById('topo-viewport');
+    const svg = document.getElementById('topo-edges-svg');
+    if (!vp || !svg) return;
+    const cw = parseFloat(svg.getAttribute('width') || '600');
+    const ch = parseFloat(svg.getAttribute('height') || '450');
+    const vw = vp.clientWidth || 800;
+    const vh = vp.clientHeight || 600;
+    topologyScale = Math.min((vw * 0.92) / cw, (vh * 0.88) / ch, 1.05);
+    topologyScale = Math.max(0.32, topologyScale);
+    topologyPanX = Math.max(12, (vw - cw * topologyScale) / 2);
+    topologyPanY = 18;
+    applyTopologyStageTransform();
+}
+
+function zoomCloudTopology(delta) {
+    const vp = document.getElementById('topo-viewport');
+    const vw = vp ? vp.clientWidth : 800;
+    const vh = vp ? vp.clientHeight : 600;
+    const cx = vw / 2;
+    const cy = vh / 2;
+    const oldScale = topologyScale;
+    const newScale = Math.min(2.2, Math.max(0.3, oldScale + delta));
+    const ratio = newScale / oldScale;
+    topologyPanX = cx - (cx - topologyPanX) * ratio;
+    topologyPanY = cy - (cy - topologyPanY) * ratio;
+    topologyScale = newScale;
+    applyTopologyStageTransform();
+}
+
+function toggleTopologyCanvasTheme() {
+    topologyCanvasLight = !topologyCanvasLight;
+    const container = document.getElementById('cloud-topology-tree');
+    const vp = document.getElementById('topo-viewport');
+    const btn = document.getElementById('btn-topo-theme');
+    const legend = document.getElementById('topo-legend-box');
+    if (container) container.style.backgroundColor = topologyCanvasLight ? '#ffffff' : '#0b1120';
+    if (vp) vp.style.backgroundImage = topologyCanvasLight
+        ? 'radial-gradient(#cbd5e1 1px, transparent 1px)'
+        : 'radial-gradient(#1e293b 1px, transparent 1px)';
+    if (btn) btn.innerHTML = `<i data-lucide="sun-moon" class="w-4 h-4 text-amber-400"></i> Kanvas: ${topologyCanvasLight ? 'Terang' : 'Gelap'}`;
+    if (legend) {
+        legend.className = topologyCanvasLight
+            ? 'absolute bottom-3 left-3 z-20 bg-white/95 text-slate-700 border border-slate-200 rounded-xl px-3 py-2.5 shadow-md text-[11px] flex flex-col gap-1.5 backdrop-blur-sm'
+            : 'absolute bottom-3 left-3 z-20 bg-slate-900/95 text-slate-200 border border-slate-700 rounded-xl px-3 py-2.5 shadow-md text-[11px] flex flex-col gap-1.5 backdrop-blur-sm';
+    }
+    renderCloudTopologyTree(false);
+    if (window.lucide) lucide.createIcons();
+}
+
+function toggleTopologyShowCustomers() {
+    topologyShowCustomers = !topologyShowCustomers;
+    const btn = document.getElementById('btn-topo-toggle-ont');
+    if (btn) {
+        btn.className = topologyShowCustomers
+            ? 'flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-3 py-2 rounded-xl text-xs font-semibold transition'
+            : 'flex items-center gap-1.5 bg-slate-800 text-slate-300 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition';
+        btn.innerHTML = `<i data-lucide="router" class="w-4 h-4"></i> Tampilkan ONT: ${topologyShowCustomers ? 'Ya' : 'Tidak'}`;
+    }
+    renderCloudTopologyTree(true);
+    if (window.lucide) lucide.createIcons();
+}
+
+function toggleTopologyExpandAll() {
+    if (topologyCollapsedIds.size === 0 && topologyNodeMap) {
+        Object.values(topologyNodeMap).forEach(n => {
+            if (n.kind === 'ODP' && n.children && n.children.length > 0) {
+                topologyCollapsedIds.add(n.id);
+            }
+        });
+    } else {
+        topologyCollapsedIds.clear();
+    }
+    const btn = document.getElementById('btn-topo-expand-toggle');
+    if (btn) {
+        btn.innerHTML = topologyCollapsedIds.size === 0
+            ? '<i data-lucide="chevrons-down-up" class="w-4 h-4"></i> Ringkas ODP'
+            : '<i data-lucide="chevrons-up-down" class="w-4 h-4"></i> Buka Semua';
+    }
+    renderCloudTopologyTree(true);
+    if (window.lucide) lucide.createIcons();
+}
+
+function toggleTopologyBranchById(nodeId) {
+    if (topologyDragMoved) return;
+    if (topologyCollapsedIds.has(nodeId)) {
+        topologyCollapsedIds.delete(nodeId);
+    } else {
+        topologyCollapsedIds.add(nodeId);
+    }
+    renderCloudTopologyTree(false);
+    if (topologySelectedNodeId === nodeId) {
+        selectTopologyNodeById(nodeId, true);
+    }
+}
+
+function buildCloudTopologyTreeData() {
+    const areaFilter = (document.getElementById('topo-filter-area')?.value || '').trim();
+    const statusFilter = (document.getElementById('topo-filter-status')?.value || 'ALL').trim();
+    const search = (document.getElementById('topo-search')?.value || '').trim().toLowerCase();
+
+    const activeCustomers = (customersList || []).filter(c => String(c.status || '').toUpperCase() !== 'TERHAPUS');
+    const filteredCustomers = activeCustomers.filter(c => {
+        if (areaFilter && (c.area || '') !== areaFilter) return false;
+        const tel = resolveTopologyCustomerTelemetry(c);
+        if (statusFilter !== 'ALL' && tel.status !== statusFilter) return false;
+        if (search) {
+            const match = String(c.name || '').toLowerCase().includes(search)
+                || String(c.username || '').toLowerCase().includes(search)
+                || String(c.pppoeSecret || c.pppoe_secret || '').toLowerCase().includes(search)
+                || String(c.snModem || c.sn_modem || '').toLowerCase().includes(search);
+            if (!match) return false;
+        }
+        return true;
+    });
+
+    const filteredOdcs = (odcList || []).filter(o => !areaFilter || (o.area || '') === areaFilter);
+    const filteredRasios = (rasioList || []).filter(r => !areaFilter || (r.area || '') === areaFilter);
+    const filteredOdps = (odpList || []).filter(p => {
+        if (!areaFilter) return true;
+        if ((p.area || '') === areaFilter) return true;
+        const pOdc = (odcList || []).find(o => String(o.id) === String(p.odcId));
+        return pOdc ? (pOdc.area || '') === areaFilter : false;
+    });
+    const visibleAreas = (areasList || []).filter(a => !areaFilter || (a.name || '') === areaFilter);
+
+    const onlineCount = filteredCustomers.filter(c => resolveTopologyCustomerTelemetry(c).status === 'ONLINE').length;
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
+    setTxt('topo-stat-odc', filteredOdcs.length);
+    setTxt('topo-stat-rasio', filteredRasios.length);
+    setTxt('topo-stat-odp', filteredOdps.length);
+    setTxt('topo-stat-cust', filteredCustomers.length);
+    setTxt('topo-stat-online', onlineCount);
+
+    const nodeMap = {};
+    const reg = (n) => { nodeMap[n.id] = n; return n; };
+
+    const buildOdpNode = (odp, linkLabel) => {
+        const allOnOdp = activeCustomers.filter(c => String(c.odpId || c.odp_id || '') === String(odp.id)).length;
+        const childCusts = filteredCustomers.filter(c => String(c.odpId || c.odp_id || '') === String(odp.id));
+        const subOdps = filteredOdps.filter(p => String(p.odcId || '') === `-100000${odp.id}`);
+        const subNodes = subOdps.map(sp => buildOdpNode(sp, 'Sub ODP')).filter(Boolean);
+
+        const matchSelf = !search || String(odp.name || '').toLowerCase().includes(search) || String(odp.area || '').toLowerCase().includes(search);
+        if (search && !matchSelf && childCusts.length === 0 && subNodes.length === 0) return null;
+        if (statusFilter !== 'ALL' && childCusts.length === 0 && subNodes.length === 0) return null;
+
+        const cap = Number(odp.portCount || 8);
+        const children = [...subNodes];
+        if (topologyShowCustomers) {
+            childCusts.forEach(c => {
+                const tel = resolveTopologyCustomerTelemetry(c);
+                const rx = tel.acs && tel.acs.rxPower && tel.acs.rxPower !== '-' ? String(tel.acs.rxPower) : '';
+                children.push(reg({
+                    id: `CUST_${c.id}`,
+                    kind: 'CUSTOMER',
+                    title: c.name || c.username || `Pelanggan #${c.id}`,
+                    subtitle: rx ? `${rx} dBm` : (c.packageName || c.package_name || tel.status),
+                    linkLabel: (c.odpPort || c.odp_port) ? `Port ${c.odpPort || c.odp_port}` : (rx ? `${rx} dBm` : 'Drop FO'),
+                    status: tel.status,
+                    raw: c,
+                    telemetry: tel,
+                    children: []
+                }));
+            });
+        }
+
+        return reg({
+            id: `ODP_${odp.id}`,
+            kind: 'ODP',
+            title: odp.name || `ODP #${odp.id}`,
+            subtitle: `${allOnOdp}/${cap} Port`,
+            linkLabel,
+            status: allOnOdp > 0 ? 'ACTIVE' : 'IDLE',
+            usedPorts: allOnOdp,
+            totalPorts: cap,
+            raw: odp,
+            children
+        });
+    };
+
+    const buildRasioNode = (rasio) => {
+        const childOdps = filteredOdps.filter(p => String(p.odcId || '') === `-${rasio.id}`);
+        const odpNodes = childOdps.map((p, i) => buildOdpNode(p, i === 0 ? 'Out A' : `Out ${String.fromCharCode(65 + (i % 26))}`)).filter(Boolean);
+        const matchSelf = !search || String(rasio.name || '').toLowerCase().includes(search) || String(rasio.size || '').toLowerCase().includes(search);
+        if (search && !matchSelf && odpNodes.length === 0) return null;
+        if (statusFilter !== 'ALL' && odpNodes.length === 0) return null;
+
+        return reg({
+            id: `RASIO_${rasio.id}`,
+            kind: 'RASIO',
+            title: rasio.name || `Rasio #${rasio.id}`,
+            subtitle: `Rasio ${rasio.size || '-'}`,
+            linkLabel: String(rasio.port_input || 'Feeder FO').slice(0, 14),
+            status: 'ACTIVE',
+            raw: rasio,
+            children: odpNodes
+        });
+    };
+
+    const attachedRasioIds = new Set();
+    const attachedOdpIds = new Set();
+
+    const buildOdcNode = (odc) => {
+        const childRasios = filteredRasios.filter(r => {
+            const pIn = String(r.port_input || '').toLowerCase();
+            const oName = String(odc.name || '').toLowerCase();
+            return (oName && pIn.includes(oName)) ||
+                (!pIn && (r.area || '') === (odc.area || '') && filteredOdcs.filter(o => (o.area || '') === (odc.area || '')).length === 1);
+        });
+        const directOdps = filteredOdps.filter(p => String(p.odcId || '') === String(odc.id));
+        const children = [];
+        childRasios.forEach(r => {
+            const rn = buildRasioNode(r);
+            if (rn) {
+                attachedRasioIds.add(String(r.id));
+                rn.children.forEach(on => { if (on.raw && on.kind === 'ODP') attachedOdpIds.add(String(on.raw.id)); });
+                children.push(rn);
+            }
+        });
+        directOdps.forEach((p, idx) => {
+            const on = buildOdpNode(p, `PON ${idx + 1}`);
+            if (on) {
+                attachedOdpIds.add(String(p.id));
+                children.push(on);
+            }
+        });
+
+        const matchSelf = !search || String(odc.name || '').toLowerCase().includes(search);
+        if (search && !matchSelf && children.length === 0) return null;
+        if (statusFilter !== 'ALL' && children.length === 0) return null;
+
+        return reg({
+            id: `ODC_${odc.id}`,
+            kind: 'ODC',
+            title: odc.name || `ODC #${odc.id}`,
+            subtitle: `${odc.portCount || 0} Port OLT/ODC`,
+            linkLabel: String(odc.portInput || 'Fiber Trunk').slice(0, 14),
+            status: 'ACTIVE',
+            raw: odc,
+            children
+        });
+    };
+
+    const odcBuiltById = {};
+    filteredOdcs.forEach(o => {
+        const n = buildOdcNode(o);
+        if (n) odcBuiltById[String(o.id)] = n;
+    });
+
+    const rootChildren = [];
+    visibleAreas.forEach(area => {
+        const aName = area.name || '';
+        const areaOdcs = filteredOdcs.filter(o => (o.area || '') === aName).map(o => odcBuiltById[String(o.id)]).filter(Boolean);
+        const areaOrphanRasios = filteredRasios.filter(r => !attachedRasioIds.has(String(r.id)) && (r.area || '') === aName)
+            .map(r => {
+                const rn = buildRasioNode(r);
+                if (rn) {
+                    attachedRasioIds.add(String(r.id));
+                    rn.children.forEach(on => { if (on.raw && on.kind === 'ODP') attachedOdpIds.add(String(on.raw.id)); });
+                }
+                return rn;
+            }).filter(Boolean);
+        const areaOrphanOdps = filteredOdps.filter(p => !attachedOdpIds.has(String(p.id)) && !String(p.odcId || '').startsWith('-100000') && (p.area || '') === aName)
+            .map(p => {
+                const on = buildOdpNode(p, 'Direct FO');
+                if (on) attachedOdpIds.add(String(p.id));
+                return on;
+            }).filter(Boolean);
+
+        const ch = [...areaOdcs, ...areaOrphanRasios, ...areaOrphanOdps];
+        const matchSelf = !search || aName.toLowerCase().includes(search);
+        if (search && !matchSelf && ch.length === 0) return;
+        if (statusFilter !== 'ALL' && ch.length === 0) return;
+
+        rootChildren.push(reg({
+            id: `AREA_${area.id}`,
+            kind: 'AREA',
+            title: aName || `Area #${area.id}`,
+            subtitle: area.routerIp || 'Router Area',
+            linkLabel: 'WAN1',
+            status: area.routerIp ? 'ONLINE' : 'ACTIVE',
+            raw: area,
+            children: ch
+        }));
+    });
+
+    // Any remaining unattached infrastructure
+    const areaNamesSet = new Set(visibleAreas.map(a => String(a.name || '').toLowerCase()));
+    filteredOdcs.filter(o => !areaNamesSet.has(String(o.area || '').toLowerCase())).forEach(o => {
+        if (odcBuiltById[String(o.id)]) rootChildren.push(odcBuiltById[String(o.id)]);
+    });
+    filteredOdps.filter(p => !attachedOdpIds.has(String(p.id)) && !String(p.odcId || '').startsWith('-100000')).forEach(p => {
+        const on = buildOdpNode(p, 'Standalone');
+        if (on) rootChildren.push(on);
+    });
+
+    const rootNode = reg({
+        id: 'CLOUD_ROOT',
+        kind: 'CLOUD',
+        title: 'Cloud Network',
+        subtitle: `${visibleAreas.length} Area Server`,
+        linkLabel: '',
+        status: 'ONLINE',
+        raw: { areaCount: visibleAreas.length },
+        children: rootChildren
+    });
+
+    topologyNodeMap = nodeMap;
+    topologyRootNode = rootNode;
+    return rootNode;
+}
+
+function renderCloudTopologyTree(shouldFit = false) {
+    bindTopologyPanZoomEvents();
+    const svg = document.getElementById('topo-edges-svg');
+    const nodesLayer = document.getElementById('topo-nodes-layer');
+    if (!svg || !nodesLayer) return;
+
+    const root = buildCloudTopologyTreeData();
+    const NODE_W = 124;
+    const NODE_H = 104;
+    const H_GAP = 20;
+    const LEVEL_Y = 152;
+    const PAD_X = 48;
+    const PAD_Y = 32;
+
+    const widthMemo = {};
+    const descMemo = {};
+
+    const countDesc = (n) => (n.children || []).reduce((acc, c) => acc + 1 + countDesc(c), 0);
+    const visChildren = (n) => topologyCollapsedIds.has(n.id) ? [] : (n.children || []);
+
+    function measure(n) {
+        descMemo[n.id] = countDesc(n);
+        const ch = visChildren(n);
+        if (ch.length === 0) {
+            widthMemo[n.id] = NODE_W;
+            return NODE_W;
+        }
+        let s = 0;
+        ch.forEach((c, i) => { s += measure(c); if (i < ch.length - 1) s += H_GAP; });
+        widthMemo[n.id] = Math.max(NODE_W, s);
+        return widthMemo[n.id];
+    }
+
+    const totalW = measure(root);
+    const placed = [];
+    const edges = [];
+    let maxDepth = 0;
+
+    function place(n, left, depth) {
+        if (depth > maxDepth) maxDepth = depth;
+        const subW = widthMemo[n.id] || NODE_W;
+        const cx = left + subW / 2;
+        const topY = PAD_Y + depth * LEVEL_Y;
+        const pNode = { node: n, cx, topY, descCount: descMemo[n.id] || 0 };
+        placed.push(pNode);
+
+        const ch = visChildren(n);
+        if (ch.length > 0) {
+            let chW = 0;
+            ch.forEach((c, i) => { chW += widthMemo[c.id]; if (i < ch.length - 1) chW += H_GAP; });
+            let cur = left + Math.max(0, (subW - chW) / 2);
+            ch.forEach(c => {
+                const cNode = place(c, cur, depth + 1);
+                edges.push({ parent: pNode, child: cNode });
+                cur += widthMemo[c.id] + H_GAP;
+            });
+        }
+        return pNode;
+    }
+
+    place(root, PAD_X, 0);
+
+    const canvasW = Math.max(totalW + PAD_X * 2, 560);
+    const canvasH = PAD_Y * 2 + (maxDepth + 1) * LEVEL_Y;
+
+    svg.setAttribute('width', String(canvasW));
+    svg.setAttribute('height', String(canvasH));
+    nodesLayer.style.width = `${canvasW}px`;
+    nodesLayer.style.height = `${canvasH}px`;
+
+    const edgeColorFor = (child) => {
+        if (child.kind === 'CUSTOMER') {
+            if (child.status === 'ONLINE') return '#10b981';
+            if (child.status === 'ISOLIR') return '#ef4444';
+            return topologyCanvasLight ? '#cbd5e1' : '#64748b';
+        }
+        if (child.kind === 'AREA') return '#10b981';
+        return '#3b82f6';
+    };
+
+    // Draw Ruijie-style orthogonal bus lines
+    const byParent = {};
+    edges.forEach(e => {
+        if (!byParent[e.parent.node.id]) byParent[e.parent.node.id] = [];
+        byParent[e.parent.node.id].push(e);
+    });
+
+    const svgParts = [];
+    Object.values(byParent).forEach(list => {
+        const p = list[0].parent;
+        const px = p.cx;
+        const py = p.topY + NODE_H - 4;
+        const minChildY = Math.min(...list.map(x => x.child.topY));
+        const busY = py + (minChildY - py) * 0.45;
+        const stemColor = p.node.kind === 'CLOUD' ? '#10b981' : '#3b82f6';
+
+        if (list.length === 1) {
+            const c = list[0].child;
+            const cx = c.cx;
+            const cy = c.topY + 4;
+            const col = edgeColorFor(c.node);
+            const dash = (c.node.kind === 'CUSTOMER' && c.node.status === 'OFFLINE') ? 'stroke-dasharray="5,4"' : '';
+            if (Math.abs(cx - px) < 2) {
+                svgParts.push(`<line x1="${px}" y1="${py}" x2="${cx}" y2="${cy}" stroke="${col}" stroke-width="2" ${dash}/>`);
+            } else {
+                svgParts.push(`<polyline points="${px},${py} ${px},${busY} ${cx},${busY} ${cx},${cy}" fill="none" stroke="${col}" stroke-width="2" ${dash}/>`);
+            }
+        } else {
+            svgParts.push(`<line x1="${px}" y1="${py}" x2="${px}" y2="${busY}" stroke="${stemColor}" stroke-width="2"/>`);
+            const minX = Math.min(px, ...list.map(x => x.child.cx));
+            const maxX = Math.max(px, ...list.map(x => x.child.cx));
+            svgParts.push(`<line x1="${minX}" y1="${busY}" x2="${maxX}" y2="${busY}" stroke="${stemColor}" stroke-width="2"/>`);
+            list.forEach(({ child }) => {
+                const cx = child.cx;
+                const cy = child.topY + 4;
+                const col = edgeColorFor(child.node);
+                const dash = (child.node.kind === 'CUSTOMER' && child.node.status === 'OFFLINE') ? 'stroke-dasharray="5,4"' : '';
+                svgParts.push(`<line x1="${cx}" y1="${busY}" x2="${cx}" y2="${cy}" stroke="${col}" stroke-width="2" ${dash}/>`);
+            });
+        }
+    });
+
+    // Edge port labels
+    edges.forEach(({ parent, child }) => {
+        const lbl = child.node.linkLabel;
+        if (!lbl) return;
+        const dropTop = parent.topY + NODE_H - 4;
+        const busY = dropTop + (child.topY - dropTop) * 0.45;
+        const ly = busY + (child.topY - busY) * 0.42;
+        const bgLbl = topologyCanvasLight ? '#ffffff' : '#0b1120';
+        const fgLbl = topologyCanvasLight ? '#64748b' : '#94a3b8';
+        svgParts.push(`
+            <rect x="${child.cx - 34}" y="${ly - 8}" width="68" height="14" rx="3" fill="${bgLbl}"/>
+            <text x="${child.cx}" y="${ly + 2}" text-anchor="middle" font-size="9" font-family="sans-serif" fill="${fgLbl}">${cloudEscapeHtml(lbl)}</text>
+        `);
+    });
+
+    svg.innerHTML = svgParts.join('');
+
+    const titleCls = topologyCanvasLight ? 'text-slate-900' : 'text-slate-100';
+    const subCls = topologyCanvasLight ? 'text-slate-500' : 'text-slate-400';
+
+    nodesLayer.innerHTML = placed.map(({ node, cx, topY, descCount }) => {
+        const isSel = topologySelectedNodeId === node.id;
+        const isCol = topologyCollapsedIds.has(node.id);
+        const hasCh = node.children && node.children.length > 0;
+        const ringCls = isSel
+            ? 'ring-2 ring-sky-500 bg-sky-500/10'
+            : (node.kind === 'CUSTOMER' && node.status === 'ISOLIR' ? 'ring-1 ring-rose-500/60 bg-rose-500/5' : 'hover:bg-sky-500/10');
+        const dotHtml = node.kind === 'CUSTOMER'
+            ? `<span class="absolute top-1 right-1 w-2.5 h-2.5 rounded-full border-2 ${topologyCanvasLight ? 'border-white' : 'border-slate-900'} ${node.status === 'ONLINE' ? 'bg-emerald-500' : node.status === 'ISOLIR' ? 'bg-rose-500' : 'bg-orange-500'}"></span>`
+            : '';
+        const toggleBtnHtml = (hasCh && node.kind !== 'CLOUD')
+            ? `<button type="button" onclick="event.stopPropagation(); toggleTopologyBranchById('${cloudEscapeHtml(node.id)}')" class="mt-0.5 px-2 py-0.2 rounded-full text-[9px] font-bold border ${isCol ? 'bg-sky-500/20 text-sky-500 border-sky-500' : (topologyCanvasLight ? 'bg-slate-100 text-slate-600 border-slate-300' : 'bg-slate-800 text-slate-300 border-slate-700')}">${isCol ? '+' + descCount : '−'}</button>`
+            : '';
+
+        return `
+            <div style="left:${cx - NODE_W / 2}px; top:${topY}px; width:${NODE_W}px; height:${NODE_H}px;" class="absolute flex flex-col items-center">
+                <button type="button" onclick="selectTopologyNodeById('${cloudEscapeHtml(node.id)}')" class="relative w-[74px] h-[48px] rounded-xl flex items-center justify-center transition ${ringCls}" title="Tap ikon untuk detail ${cloudEscapeHtml(node.title)}">
+                    ${getTopoHardwareSvg(node.kind, node.status, topologyCanvasLight)}
+                    ${dotHtml}
+                </button>
+                <p class="text-[11px] font-bold ${titleCls} truncate w-full text-center px-1 leading-tight">${cloudEscapeHtml(node.title)}</p>
+                <p class="text-[9px] ${subCls} truncate w-full text-center px-1 leading-tight">${cloudEscapeHtml(node.subtitle)}</p>
+                ${toggleBtnHtml}
+            </div>
+        `;
+    }).join('');
+
+    if (shouldFit) fitCloudTopologyView();
+}
+
+function selectTopologyNodeById(nodeId, forceOpen = false) {
+    if (!forceOpen && topologyDragMoved) return;
+    const node = topologyNodeMap[nodeId];
+    if (!node) return;
+    topologySelectedNodeId = nodeId;
+    renderCloudTopologyTree(false);
+
+    const treeWrap = document.getElementById('cloud-topology-tree');
+    const drawer = document.getElementById('topo-info-drawer');
+    if (treeWrap) treeWrap.className = 'xl:col-span-8 relative rounded-2xl border border-slate-700/80 overflow-hidden shadow-xl select-none';
+    if (drawer) drawer.classList.remove('hidden');
+
+    const iconEl = document.getElementById('topo-info-icon');
+    const kindEl = document.getElementById('topo-info-kind');
+    const titleEl = document.getElementById('topo-info-title');
+    const subEl = document.getElementById('topo-info-subtitle');
+    const bodyEl = document.getElementById('topo-info-body');
+    const childrenEl = document.getElementById('topo-info-children');
+    const actionsEl = document.getElementById('topo-info-actions');
+
+    const kindMap = {
+        CLOUD: 'CLOUD ROOT',
+        AREA: 'ROUTER AREA / GATEWAY',
+        ODC: 'ODC (OPTICAL CABINET)',
+        RASIO: 'SPLITTER RASIO',
+        ODP: 'ODP DISTRIBUSI',
+        CUSTOMER: 'ONT PELANGGAN'
+    };
+
+    if (iconEl) iconEl.innerHTML = getTopoHardwareSvg(node.kind, node.status, false);
+    if (kindEl) kindEl.innerText = kindMap[node.kind] || node.kind;
+    if (titleEl) titleEl.innerText = node.title || '-';
+    if (subEl) subEl.innerText = `${node.subtitle || '-'} • Status: ${node.status}`;
+
+    const row = (lbl, val, mono = false) => `
+        <div class="flex items-center justify-between gap-2 py-1.5 border-b border-slate-800/70">
+            <span class="text-slate-400">${lbl}</span>
+            <span class="${mono ? 'font-mono' : ''} font-semibold text-white text-right">${cloudEscapeHtml(val || '-')}</span>
+        </div>
+    `;
+
+    let rowsHtml = '';
+    const r = node.raw || {};
+    if (node.kind === 'CLOUD') {
+        rowsHtml = row('Total Area Server', `${r.areaCount || 0} Area`)
+            + row('Total Node Cabang', `${(node.children || []).length} Cabang Utama`);
+    } else if (node.kind === 'AREA') {
+        rowsHtml = row('Nama Area', r.name)
+            + row('IP Router Mikrotik', r.routerIp || '-', true)
+            + row('Domain API', r.apiDomain || '-')
+            + row('Keterangan', r.description || '-')
+            + row('Total ODC/Branch', `${(node.children || []).length} node`);
+    } else if (node.kind === 'ODC') {
+        const gps = (r.latitude && r.longitude) ? `${r.latitude}, ${r.longitude}` : 'Belum diatur';
+        rowsHtml = row('Area', r.area || '-')
+            + row('Lokasi', r.location || '-')
+            + row('Kapasitas Port', `${r.portCount || 0} Port`)
+            + row('Feeder / Port Input', r.portInput || '-')
+            + row('Redaman In / Out', `${r.redaman_in || '-'} / ${r.redaman_out || '-'} dBm`, true)
+            + row('Koordinat GPS', gps, true);
+    } else if (node.kind === 'RASIO') {
+        const gps = (r.latitude && r.longitude) ? `${r.latitude}, ${r.longitude}` : 'Belum diatur';
+        rowsHtml = row('Area', r.area || '-')
+            + row('Ukuran Rasio', r.size || '-')
+            + row('Port Input', r.port_input || '-')
+            + row('Redaman In', `${r.redaman_in || '-'} dBm`, true)
+            + row('Redaman Out A / B', `${r.redaman_out_a || '-'} / ${r.redaman_out_b || '-'} dBm`, true)
+            + row('Koordinat GPS', gps, true);
+    } else if (node.kind === 'ODP') {
+        const gps = (r.latitude && r.longitude) ? `${r.latitude}, ${r.longitude}` : 'Belum diatur';
+        rowsHtml = row('Area', r.area || '-')
+            + row('Port Terpakai', `${node.usedPorts || 0} / ${node.totalPorts || 0} Port`)
+            + row('Port Input', r.portInput || '-')
+            + row('Redaman In / Out', `${r.redaman_in || '-'} / ${r.redaman_out || '-'} dBm`, true)
+            + row('Koordinat GPS', gps, true);
+    } else if (node.kind === 'CUSTOMER') {
+        const tel = node.telemetry || {};
+        const sec = tel.sec;
+        const acs = tel.acs;
+        rowsHtml = row('PPPoE Username', r.pppoeSecret || r.pppoe_secret || r.username || '-', true)
+            + row('Status PPPoE', node.status)
+            + row('Paket Layanan', r.packageName || r.package_name || '-')
+            + row('Area / Port ODP', `${r.area || '-'} • Port ${r.odpPort || r.odp_port || '-'}`)
+            + row('IP Address Aktif', (sec && sec.ipAddress) || (acs && acs.ipAddress) || '-', true)
+            + row('Uptime', (sec && sec.uptime) || (acs && acs.uptime) || '-')
+            + row('SN Modem', r.snModem || r.sn_modem || (acs && acs.serialNumber) || '-', true)
+            + row('Rx Power ONT', acs && acs.rxPower ? `${acs.rxPower} dBm` : '-', true)
+            + row('SSID Wi-Fi ONT', (acs && acs.ssid) || '-')
+            + row('Perangkat Terhubung', `${(acs && acs.connectedUsers) || 0} perangkat`);
+    }
+    if (bodyEl) bodyEl.innerHTML = rowsHtml;
+
+    if (childrenEl) {
+        const ch = node.children || [];
+        if (ch.length === 0) {
+            childrenEl.innerHTML = '';
+        } else {
+            childrenEl.innerHTML = `
+                <p class="text-[11px] font-bold text-slate-300 mt-1">Cabang Langsung (${ch.length})</p>
+                <div class="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-1">
+                    ${ch.slice(0, 15).map(c => {
+                        const dotCls = c.status === 'ONLINE' || c.status === 'ACTIVE'
+                            ? 'bg-emerald-400'
+                            : c.status === 'ISOLIR' ? 'bg-rose-400' : 'bg-orange-400';
+                        return `
+                            <button type="button" onclick="selectTopologyNodeById('${cloudEscapeHtml(c.id)}', true)" class="text-left flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-sky-500/40 transition">
+                                <div class="flex items-center gap-2 min-w-0">
+                                    <span class="w-2 h-2 rounded-full shrink-0 ${dotCls}"></span>
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-semibold text-white truncate">${cloudEscapeHtml(c.title)}</p>
+                                        <p class="text-[10px] text-slate-400 truncate">${cloudEscapeHtml(c.kind)} • ${cloudEscapeHtml(c.subtitle)}</p>
+                                    </div>
+                                </div>
+                                <i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-500 shrink-0"></i>
+                            </button>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        }
+    }
+
+    if (actionsEl) {
+        const btns = [];
+        if (node.kind === 'CUSTOMER' && r.id) {
+            btns.push(`<button type="button" onclick="openCustomerDetailModal('${cloudEscapeHtml(r.id)}')" class="flex-1 bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition">Buka Detail Pelanggan</button>`);
+        }
+        if ((node.children || []).length > 0 && node.kind !== 'CLOUD') {
+            const isCol = topologyCollapsedIds.has(node.id);
+            btns.push(`<button type="button" onclick="toggleTopologyBranchById('${cloudEscapeHtml(node.id)}')" class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition">${isCol ? 'Buka Cabang' : 'Tutup Cabang'}</button>`);
+        }
+        actionsEl.innerHTML = btns.join('');
+    }
+    if (window.lucide) lucide.createIcons();
+}
+
+function closeTopologyInfoDrawer() {
+    topologySelectedNodeId = null;
+    const treeWrap = document.getElementById('cloud-topology-tree');
+    const drawer = document.getElementById('topo-info-drawer');
+    if (treeWrap) treeWrap.className = 'xl:col-span-12 relative rounded-2xl border border-slate-700/80 overflow-hidden shadow-xl select-none';
+    if (drawer) drawer.classList.add('hidden');
+    renderCloudTopologyTree(false);
+}
+
+// --- MODULE 2: ANALISA WIFI ---
+let isCloudWifiPingRunning = false;
+
+function initCloudWifiAnalyzer() {
+    const netEl = document.getElementById('cloud-wifi-browser-net');
+    if (netEl) {
+        const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+        if (conn) {
+            const typeLabel = conn.type ? conn.type.toUpperCase() : (conn.effectiveType ? conn.effectiveType.toUpperCase() : 'AKTIF');
+            const down = conn.downlink ? `${conn.downlink} Mbps` : '-';
+            const rtt = typeof conn.rtt === 'number' ? `${conn.rtt} ms` : '-';
+            netEl.innerHTML = `Koneksi Browser: <strong class="text-white">${cloudEscapeHtml(typeLabel)}</strong> • Estimasi Downlink: <strong class="text-emerald-400">${cloudEscapeHtml(down)}</strong> • Base RTT: <strong class="text-cyan-400">${cloudEscapeHtml(rtt)}</strong>`;
+        } else {
+            netEl.innerHTML = `Status Jaringan Browser: <strong class="${navigator.onLine ? 'text-emerald-400' : 'text-rose-400'}">${navigator.onLine ? 'ONLINE' : 'OFFLINE'}</strong>`;
+        }
+    }
+
+    const areaSel = document.getElementById('cloud-wifi-area');
+    if (areaSel) {
+        const prev = areaSel.value;
+        const areaNames = [...new Set((areasList || []).map(a => a.name).filter(Boolean))];
+        areaSel.innerHTML = '<option value="">Semua Area</option>' +
+            areaNames.map(n => `<option value="${cloudEscapeHtml(n)}">${cloudEscapeHtml(n)}</option>`).join('');
+        if (areaNames.includes(prev)) areaSel.value = prev;
+    }
+
+    loadCloudWifiAcs(false);
+}
+
+async function runCloudWifiPingTest() {
+    if (isCloudWifiPingRunning) return;
+    isCloudWifiPingRunning = true;
+
+    const btn = document.getElementById('btn-cloud-wifi-ping');
+    const statusBadge = document.getElementById('cloud-wifi-ping-status');
+    const lastEl = document.getElementById('cloud-wifi-ping-last');
+    const avgEl = document.getElementById('cloud-wifi-ping-avg');
+    const jitterEl = document.getElementById('cloud-wifi-ping-jitter');
+    const lossEl = document.getElementById('cloud-wifi-ping-loss');
+    const barsEl = document.getElementById('cloud-wifi-ping-bars');
+
+    if (btn) btn.disabled = true;
+    if (statusBadge) {
+        statusBadge.innerText = 'Mengukur...';
+        statusBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30';
+    }
+    if (barsEl) barsEl.innerHTML = '';
+
+    const rtts = [];
+    let failed = 0;
+    const totalProbes = 10;
+
+    for (let i = 0; i < totalProbes; i++) {
+        const t0 = performance.now();
+        let ms = null;
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/ping?_t=${Date.now()}`, { cache: 'no-store' });
+            if (res.ok) {
+                ms = Math.max(1, Math.round(performance.now() - t0));
+                rtts.push(ms);
+            } else {
+                failed++;
+            }
+        } catch (e) {
+            failed++;
+        }
+
+        if (lastEl) lastEl.innerText = ms !== null ? `${ms} ms` : 'Timeout';
+
+        if (barsEl) {
+            const heightPct = ms !== null ? Math.min(100, Math.max(12, Math.round((ms / 200) * 100))) : 100;
+            const barColor = ms === null
+                ? 'bg-rose-500'
+                : ms <= 40 ? 'bg-emerald-400' : ms <= 100 ? 'bg-amber-400' : 'bg-rose-400';
+            barsEl.insertAdjacentHTML('beforeend', `
+                <div class="flex-1 h-full flex flex-col justify-end items-center gap-1" title="Probe #${i + 1}: ${ms !== null ? ms + ' ms' : 'Timeout'}">
+                    <span class="text-[9px] font-mono text-slate-400">${ms !== null ? ms : 'X'}</span>
+                    <div class="w-full rounded-t-md ${barColor}" style="height:${heightPct}%"></div>
+                </div>
+            `);
+        }
+
+        if (rtts.length > 0) {
+            const avg = Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length);
+            let jitter = 0;
+            if (rtts.length > 1) {
+                let diffs = 0;
+                for (let j = 1; j < rtts.length; j++) {
+                    diffs += Math.abs(rtts[j] - rtts[j - 1]);
+                }
+                jitter = Math.round(diffs / (rtts.length - 1));
+            }
+            if (avgEl) avgEl.innerText = `${avg} ms`;
+            if (jitterEl) jitterEl.innerText = `${jitter} ms`;
+        }
+        if (lossEl) lossEl.innerText = `${Math.round((failed / (i + 1)) * 100)}%`;
+
+        if (i < totalProbes - 1) {
+            await new Promise(r => setTimeout(r, 220));
+        }
+    }
+
+    if (statusBadge) {
+        const lossPct = Math.round((failed / totalProbes) * 100);
+        const avgVal = rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) : 999;
+        const okQuality = lossPct === 0 && avgVal <= 80;
+        statusBadge.innerText = lossPct === 100 ? 'Koneksi Putus' : okQuality ? 'Sangat Stabil' : 'Fluktuatif';
+        statusBadge.className = lossPct === 100
+            ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30'
+            : okQuality
+            ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+            : 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+    }
+
+    if (btn) btn.disabled = false;
+    isCloudWifiPingRunning = false;
+}
+
+async function loadCloudWifiAcs(forceRefresh = false) {
+    const listEl = document.getElementById('cloud-wifi-acs-list');
+    if (forceRefresh || !Array.isArray(acsDevicesList) || acsDevicesList.length === 0) {
+        if (listEl) listEl.innerHTML = '<p class="text-xs text-slate-400 col-span-full text-center py-8">Mengambil data ONT GenieACS...</p>';
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/acs/devices`);
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data)) acsDevicesList = data;
+            }
+        } catch (e) {
+            console.warn('Cloud Wi-Fi ACS load error:', e);
+        }
+    }
+    renderCloudWifiAcsList();
+}
+
+function renderCloudWifiAcsList() {
+    const listEl = document.getElementById('cloud-wifi-acs-list');
+    if (!listEl) return;
+
+    const search = (document.getElementById('cloud-wifi-search')?.value || '').trim().toLowerCase();
+    const areaFilter = (document.getElementById('cloud-wifi-area')?.value || '').trim();
+
+    const devices = (acsDevicesList || []).filter(d => {
+        if (areaFilter && (d.areaName || '') !== areaFilter) return false;
+        if (!search) return true;
+        return String(d.ssid || '').toLowerCase().includes(search)
+            || String(d.username || '').toLowerCase().includes(search)
+            || String(d.serialNumber || '').toLowerCase().includes(search);
+    });
+
+    if (devices.length === 0) {
+        listEl.innerHTML = '<p class="text-xs text-slate-400 col-span-full text-center py-8">Tidak ada perangkat ONT GenieACS yang cocok.</p>';
+        return;
+    }
+
+    listEl.innerHTML = devices.slice(0, 120).map(dev => {
+        const isOnline = Boolean(dev.isOnline);
+        const rx = dev.rxPower ? `${dev.rxPower} dBm` : '-';
+        const clients = Number(dev.connectedUsers || 0);
+        return `
+            <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col gap-2">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <p class="text-xs font-bold text-white truncate">${cloudEscapeHtml(dev.ssid || '(SSID Tidak Terbaca)')}</p>
+                        <p class="text-[11px] text-slate-400 truncate">PPPoE: ${cloudEscapeHtml(dev.username || '-')}</p>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold border ${isOnline ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'}">${isOnline ? 'ONLINE' : 'OFFLINE'}</span>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                    <span class="font-mono text-cyan-400">Rx: ${cloudEscapeHtml(rx)}</span>
+                    <span class="text-purple-300 font-semibold">${clients} perangkat terhubung</span>
+                </div>
+                <p class="text-[10px] text-slate-500 truncate">SN: ${cloudEscapeHtml(dev.serialNumber || '-')} • Area: ${cloudEscapeHtml(dev.areaName || '-')}</p>
+            </div>
+        `;
+    }).join('');
+}
+
+// --- MODULE 3: KALKULATOR REDAMAN OPTIK ---
+function setOltTxPreset(dbm) {
+    const el = document.getElementById('redaman-tx');
+    if (el) {
+        el.value = String(dbm);
+        recalcAttenuationBudget();
+    }
+}
+
+function resetAttenuationCalculator() {
+    const sets = {
+        'redaman-tx': '5.0',
+        'redaman-distance': '1200',
+        'redaman-wavelength': '0.25',
+        'redaman-splices': '4',
+        'redaman-connectors': '4',
+        'redaman-ratio': '0|0',
+        'redaman-ratio-port': 'DROP',
+        'redaman-plc1': '10.5',
+        'redaman-plc2': '0'
+    };
+    Object.entries(sets).forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+    });
+    recalcAttenuationBudget();
+}
+
+function recalcAttenuationBudget() {
+    const tx = parseFloat(document.getElementById('redaman-tx')?.value ?? '5.0') || 0;
+    const distMeters = Math.max(0, parseFloat(document.getElementById('redaman-distance')?.value ?? '0') || 0);
+    const lossPerKm = parseFloat(document.getElementById('redaman-wavelength')?.value ?? '0.25') || 0.25;
+    const splices = Math.max(0, parseInt(document.getElementById('redaman-splices')?.value ?? '0', 10) || 0);
+    const connectors = Math.max(0, parseInt(document.getElementById('redaman-connectors')?.value ?? '0', 10) || 0);
+    const ratioRaw = (document.getElementById('redaman-ratio')?.value || '0|0').split('|');
+    const ratioPort = document.getElementById('redaman-ratio-port')?.value || 'DROP';
+    const plc1Loss = parseFloat(document.getElementById('redaman-plc1')?.value ?? '0') || 0;
+    const plc2Loss = parseFloat(document.getElementById('redaman-plc2')?.value ?? '0') || 0;
+
+    const fiberLoss = (distMeters / 1000) * lossPerKm;
+    const spliceLoss = splices * 0.10;
+    const connectorLoss = connectors * 0.25;
+    const ratioLoss = ratioPort === 'THRU' ? (parseFloat(ratioRaw[1] || '0') || 0) : (parseFloat(ratioRaw[0] || '0') || 0);
+
+    const totalLoss = fiberLoss + spliceLoss + connectorLoss + ratioLoss + plc1Loss + plc2Loss;
+    const rxDbm = tx - totalLoss;
+    const margin = rxDbm - (-27.0);
+
+    const rxEl = document.getElementById('redaman-result-rx');
+    const totalEl = document.getElementById('redaman-result-total');
+    const marginEl = document.getElementById('redaman-result-margin');
+    const statusEl = document.getElementById('redaman-result-status');
+    const breakdownEl = document.getElementById('redaman-breakdown');
+
+    let statusText = 'SANGAT BAIK';
+    let statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    let rxColor = 'text-emerald-400';
+
+    if (rxDbm > -8.0) {
+        statusText = 'TERLALU KUAT (OVERLOAD)';
+        statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30';
+        rxColor = 'text-amber-400';
+    } else if (rxDbm >= -22.0) {
+        statusText = 'SANGAT BAIK';
+        statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        rxColor = 'text-emerald-400';
+    } else if (rxDbm >= -25.0) {
+        statusText = 'BAIK / NORMAL';
+        statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30';
+        rxColor = 'text-sky-400';
+    } else if (rxDbm >= -27.0) {
+        statusText = 'PERINGATAN (TIPIS)';
+        statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30';
+        rxColor = 'text-amber-400';
+    } else {
+        statusText = 'KRITIS / RAWAN LOS';
+        statusCls = 'px-4 py-2 rounded-xl text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30';
+        rxColor = 'text-rose-400';
+    }
+
+    if (rxEl) {
+        rxEl.innerText = `${rxDbm.toFixed(2)} dBm`;
+        rxEl.className = `text-3xl font-extrabold mt-1 ${rxColor}`;
+    }
+    if (totalEl) totalEl.innerText = `${totalLoss.toFixed(2)} dB`;
+    if (marginEl) {
+        marginEl.innerText = `${margin >= 0 ? '+' : ''}${margin.toFixed(2)} dB`;
+        marginEl.className = `text-xl font-bold mt-1 ${margin >= 0 ? 'text-cyan-400' : 'text-rose-400'}`;
+    }
+    if (statusEl) {
+        statusEl.innerText = statusText;
+        statusEl.className = statusCls;
+    }
+
+    if (breakdownEl) {
+        const row = (label, val) => `<div class="flex justify-between items-center py-1 border-b border-slate-800/60"><span class="text-slate-400">${label}</span><span class="font-mono font-semibold text-white">${val}</span></div>`;
+        breakdownEl.innerHTML = [
+            row('Daya Pancar TX OLT', `${tx >= 0 ? '+' : ''}${tx.toFixed(2)} dBm`),
+            row(`Kabel FO (${(distMeters / 1000).toFixed(2)} km × ${lossPerKm.toFixed(2)})`, `-${fiberLoss.toFixed(2)} dB`),
+            row(`Splicing (${splices} × 0.10 dB)`, `-${spliceLoss.toFixed(2)} dB`),
+            row(`Konektor (${connectors} × 0.25 dB)`, `-${connectorLoss.toFixed(2)} dB`),
+            row(`Splitter Rasio (${ratioPort})`, `-${ratioLoss.toFixed(2)} dB`),
+            row('Splitter PLC Stage 1', `-${plc1Loss.toFixed(2)} dB`),
+            row('Splitter PLC Stage 2', `-${plc2Loss.toFixed(2)} dB`),
+            row('Total Redaman', `${totalLoss.toFixed(2)} dB`)
+        ].join('');
+    }
+}
+
+window.openCloudNetworkSubView = openCloudNetworkSubView;
+window.loadCloudTopologyData = loadCloudTopologyData;
+window.renderCloudTopologyTree = renderCloudTopologyTree;
+window.toggleTopologyExpandAll = toggleTopologyExpandAll;
+window.toggleTopologyShowCustomers = toggleTopologyShowCustomers;
+window.toggleTopologyCanvasTheme = toggleTopologyCanvasTheme;
+window.fitCloudTopologyView = fitCloudTopologyView;
+window.zoomCloudTopology = zoomCloudTopology;
+window.selectTopologyNodeById = selectTopologyNodeById;
+window.closeTopologyInfoDrawer = closeTopologyInfoDrawer;
+window.toggleTopologyBranchById = toggleTopologyBranchById;
+window.runCloudWifiPingTest = runCloudWifiPingTest;
+window.loadCloudWifiAcs = loadCloudWifiAcs;
+window.renderCloudWifiAcsList = renderCloudWifiAcsList;
+window.setOltTxPreset = setOltTxPreset;
+window.resetAttenuationCalculator = resetAttenuationCalculator;
+window.recalcAttenuationBudget = recalcAttenuationBudget;
+
+// ==========================================
+// RADIUS SERVER (FreeRADIUS SQL & CoA) MODULE
+// ==========================================
+let radiusSecretsList = [];
+let cachedRadiusConfig = null;
+
+function radEscapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function toggleRadiusExternalDbFields() {
+    const sameDb = document.getElementById('radius-cfg-samedb')?.checked !== false;
+    const extBox = document.getElementById('radius-cfg-ext-box');
+    const hint = document.getElementById('radius-cfg-samedb-hint');
+    if (extBox) {
+        extBox.classList.toggle('hidden', sameDb);
+        extBox.classList.toggle('grid', !sameDb);
+    }
+    if (hint) {
+        hint.classList.toggle('hidden', !sameDb);
+    }
+}
+
+function toggleRadiusIsolirGroupField() {
+    const method = document.getElementById('radius-cfg-isolir-method')?.value || 'reject';
+    const grp = document.getElementById('radius-cfg-isolir-group');
+    if (grp) {
+        grp.disabled = method !== 'group';
+        grp.classList.toggle('opacity-50', method !== 'group');
+    }
+}
+
+function collectRadiusConfigPayload() {
+    const enabled = Boolean(document.getElementById('radius-cfg-enabled')?.checked);
+    const mode = document.getElementById('radius-cfg-mode')?.value || (enabled ? 'radius' : 'mikrotik');
+    const useSameDb = document.getElementById('radius-cfg-samedb')?.checked !== false;
+    const dbHost = (document.getElementById('radius-cfg-host')?.value || '127.0.0.1').trim();
+    const dbPort = parseInt(document.getElementById('radius-cfg-port')?.value || '3306', 10) || 3306;
+    const dbName = (document.getElementById('radius-cfg-dbname')?.value || 'radius').trim();
+    const dbUser = (document.getElementById('radius-cfg-user')?.value || 'radius').trim();
+    const dbPassword = document.getElementById('radius-cfg-pass')?.value || '';
+    const isolirMethod = document.getElementById('radius-cfg-isolir-method')?.value || 'reject';
+    const isolirGroup = (document.getElementById('radius-cfg-isolir-group')?.value || 'ISOLIR').trim();
+    const coaEnabled = Boolean(document.getElementById('radius-cfg-coa-enabled')?.checked);
+    const coaPort = parseInt(document.getElementById('radius-cfg-coa-port')?.value || '3799', 10) || 3799;
+    const coaSecret = document.getElementById('radius-cfg-coa-secret')?.value || '';
+    const autoSyncCustomer = Boolean(document.getElementById('radius-cfg-autosync')?.checked);
+
+    const payload = {
+        enabled,
+        mode: enabled ? (mode === 'mikrotik' ? 'radius' : mode) : 'mikrotik',
+        useSameDb,
+        dbHost,
+        dbPort,
+        dbName,
+        dbUser,
+        isolirMethod,
+        isolirGroup,
+        coaEnabled,
+        coaPort,
+        autoSyncCustomer
+    };
+    if (dbPassword) payload.dbPassword = dbPassword;
+    if (coaSecret) payload.coaSecret = coaSecret;
+    return payload;
+}
+
+async function loadRadiusConfigAndSecrets() {
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/config`);
+        if (res.ok) {
+            const cfg = await res.json();
+            cachedRadiusConfig = cfg;
+            const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+            const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
+
+            setChk('radius-cfg-enabled', cfg.enabled);
+            setVal('radius-cfg-mode', cfg.mode || 'mikrotik');
+            setChk('radius-cfg-autosync', cfg.autoSyncCustomer !== false);
+            setChk('radius-cfg-samedb', cfg.useSameDb !== false);
+            setVal('radius-cfg-host', cfg.dbHost || '127.0.0.1');
+            setVal('radius-cfg-port', cfg.dbPort || 3306);
+            setVal('radius-cfg-dbname', cfg.dbName || 'radius');
+            setVal('radius-cfg-user', cfg.dbUser || 'radius');
+            const passEl = document.getElementById('radius-cfg-pass');
+            if (passEl) {
+                passEl.value = '';
+                passEl.placeholder = cfg.hasDbPassword ? 'Password tersimpan (kosongkan jika tetap)' : 'Password DB FreeRADIUS';
+            }
+            setVal('radius-cfg-isolir-method', cfg.isolirMethod || 'reject');
+            setVal('radius-cfg-isolir-group', cfg.isolirGroup || 'ISOLIR');
+            setChk('radius-cfg-coa-enabled', cfg.coaEnabled !== false);
+            setVal('radius-cfg-coa-port', cfg.coaPort || 3799);
+            const coaEl = document.getElementById('radius-cfg-coa-secret');
+            if (coaEl) {
+                coaEl.value = '';
+                coaEl.placeholder = cfg.hasCoaSecret ? 'CoA Secret tersimpan (kosongkan jika tetap)' : 'CoA Shared Secret';
+            }
+            toggleRadiusExternalDbFields();
+            toggleRadiusIsolirGroupField();
+        }
+    } catch (e) {
+        console.error('loadRadiusConfig error:', e);
+    }
+    await loadRadiusSecrets();
+}
+
+async function saveRadiusConfig() {
+    const payload = collectRadiusConfigPayload();
+    showLoading(true, 'Menyimpan konfigurasi RADIUS...');
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/config`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            showToast(data.message || 'Konfigurasi RADIUS disimpan', 'success');
+            await loadRadiusConfigAndSecrets();
+        } else {
+            showToast(data.error || 'Gagal menyimpan konfigurasi RADIUS', 'error');
+        }
+    } catch (e) {
+        showToast('Gagal menghubungi server backend.', 'error');
+    } finally {
+        showLoading(false);
+    }
+}
+
+async function testRadiusConfig() {
+    const payload = collectRadiusConfigPayload();
+    const banner = document.getElementById('radius-test-banner');
+    showLoading(true, 'Menguji koneksi database FreeRADIUS...');
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/test`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (banner) {
+            banner.classList.remove('hidden');
+            if (res.ok && data.connected) {
+                banner.className = 'rounded-xl p-3.5 text-xs border bg-emerald-500/10 border-emerald-500/30 text-emerald-300';
+                banner.textContent = data.message || 'Koneksi RADIUS berhasil.';
+            } else {
+                banner.className = 'rounded-xl p-3.5 text-xs border bg-rose-500/10 border-rose-500/30 text-rose-300';
+                banner.textContent = data.message || data.error || 'Gagal terhubung ke database RADIUS.';
+            }
+        }
+        showToast(data.message || data.error || (res.ok ? 'Koneksi RADIUS OK' : 'Koneksi RADIUS gagal'), res.ok ? 'success' : 'error');
+    } catch (e) {
+        showToast('Gagal menguji koneksi RADIUS.', 'error');
+    } finally {
+        showLoading(false);
+    }
+}
+
+async function loadRadiusSecrets() {
+    const tbody = document.getElementById('rad-secrets-table-body');
+    if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-cyan-400 text-xs">Memuat secret dari database FreeRADIUS...</td></tr>';
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/secrets`);
+        if (res.ok) {
+            radiusSecretsList = await res.json();
+            updateRadiusSummaryStats();
+            renderRadiusSecretsTable();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-10 text-center text-rose-400 text-xs">${radEscapeHtml(err.error || 'Gagal memuat secret RADIUS')}</td></tr>`;
+            }
+        }
+    } catch (e) {
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-rose-400 text-xs">Gagal terhubung ke server backend.</td></tr>';
+        }
+    }
+}
+
+function updateRadiusSummaryStats() {
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
+    setTxt('rad-stat-total', radiusSecretsList.length);
+    setTxt('rad-stat-online', radiusSecretsList.filter(s => s.status === 'Online').length);
+    setTxt('rad-stat-offline', radiusSecretsList.filter(s => s.status === 'Offline').length);
+    setTxt('rad-stat-disabled', radiusSecretsList.filter(s => s.status === 'Disabled').length);
+}
+
+function renderRadiusSecretsTable() {
+    const tbody = document.getElementById('rad-secrets-table-body');
+    if (!tbody) return;
+    const q = (document.getElementById('rad-secret-search')?.value || '').toLowerCase().trim();
+    const list = radiusSecretsList.filter(s => {
+        if (!q) return true;
+        return String(s.name || '').toLowerCase().includes(q) ||
+            String(s.profile || '').toLowerCase().includes(q) ||
+            String(s.ipAddress || '').toLowerCase().includes(q) ||
+            String(s.nasIp || '').toLowerCase().includes(q);
+    });
+
+    if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-slate-500 text-xs">Belum ada secret PPPoE di RADIUS. Klik "Tambah Secret RADIUS" atau "Sync Pelanggan ke RADIUS".</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = list.map(s => {
+        const isOnline = s.status === 'Online';
+        const isDisabled = s.status === 'Disabled';
+        const safeName = radEscapeHtml(s.name || '');
+        const safeNameJs = JSON.stringify(String(s.name || '')).replace(/"/g, '&quot;');
+        const badge = isOnline
+            ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>Online</span>'
+            : (isDisabled
+                ? '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">Disabled</span>'
+                : '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">Offline</span>');
+
+        return `
+            <tr class="hover:bg-slate-800/40 transition">
+                <td class="px-5 py-3.5">
+                    <p class="font-bold text-white text-sm">${safeName}</p>
+                    <p class="text-[10px] text-sky-400 font-semibold">RADIUS${s.rateLimit ? ' • ' + radEscapeHtml(s.rateLimit) : ''}</p>
+                </td>
+                <td class="px-5 py-3.5">${badge}</td>
+                <td class="px-5 py-3.5">
+                    <span class="text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">${radEscapeHtml(s.profile || 'default')}</span>
+                </td>
+                <td class="px-5 py-3.5 text-xs">
+                    ${isOnline
+                        ? `<p class="font-mono text-emerald-400 font-semibold">${radEscapeHtml(s.ipAddress || '-')}</p><p class="text-slate-400 text-[11px]">Uptime: ${radEscapeHtml(s.uptime || '-')}${s.nasIp ? ' • NAS: ' + radEscapeHtml(s.nasIp) : ''}</p>`
+                        : '<span class="text-slate-500">-</span>'}
+                </td>
+                <td class="px-5 py-3.5 text-right">
+                    <div class="flex items-center justify-end gap-1.5">
+                        ${isDisabled
+                            ? `<button onclick="radiusSecretAction('enable', ${safeNameJs})" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-semibold">Enable</button>`
+                            : `<button onclick="radiusSecretAction('disable', ${safeNameJs})" class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold">Disable</button>`}
+                        ${isOnline
+                            ? `<button onclick="radiusSecretAction('disconnect', ${safeNameJs})" class="px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold">Kick CoA</button>`
+                            : ''}
+                        <button onclick="radiusSecretAction('delete', ${safeNameJs})" class="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 border border-slate-700 text-xs font-semibold">Hapus</button>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+    if (window.lucide) lucide.createIcons();
+}
+
+function openAddRadiusSecretModal() {
+    const sel = document.getElementById('secret-area-id');
+    if (sel) {
+        if (!Array.from(sel.options).some(o => o.value === 'RADIUS')) {
+            const opt = document.createElement('option');
+            opt.value = 'RADIUS';
+            opt.textContent = 'RADIUS Server (FreeRADIUS SQL)';
+            sel.insertBefore(opt, sel.firstChild);
+        }
+        sel.value = 'RADIUS';
+        onModalSecretAreaChanged();
+    }
+    const form = document.getElementById('form-add-secret');
+    if (form) form.reset();
+    if (sel) sel.value = 'RADIUS';
+    openModal('modal-add-secret');
+}
+
+async function radiusSecretAction(action, name) {
+    if (action === 'delete' && !confirm(`Hapus secret RADIUS '${name}' secara permanen?`)) return;
+    if (action === 'disable' && !confirm(`Isolir / nonaktifkan secret RADIUS '${name}'?`)) return;
+    showLoading(true, `Memproses ${action} secret RADIUS...`);
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/secrets/${action}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            showToast(data.message || `Aksi ${action} berhasil`, 'success');
+            await loadRadiusSecrets();
+        } else {
+            showToast(data.error || `Gagal melakukan ${action}`, 'error');
+        }
+    } catch (e) {
+        showToast('Gagal menghubungi server backend.', 'error');
+    } finally {
+        showLoading(false);
+    }
+}
+
+async function syncCustomersToRadiusWeb() {
+    const defPass = prompt('Masukkan password default untuk secret pelanggan baru yang belum ada di RADIUS:', '123456');
+    if (defPass === null) return;
+    showLoading(true, 'Menyinkronkan data secret pelanggan ke RADIUS...');
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/radius/sync-customers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ defaultPassword: defPass.trim() || '123456', overwriteExisting: false })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            showToast(data.message || 'Sinkronisasi pelanggan ke RADIUS berhasil!', 'success');
+            await loadRadiusSecrets();
+        } else {
+            showToast(data.error || 'Gagal sinkronisasi pelanggan ke RADIUS.', 'error');
+        }
+    } catch (e) {
+        showToast('Gagal menghubungi server backend.', 'error');
+    } finally {
+        showLoading(false);
+    }
+}
+
+async function loadCustomerSecretSuggestions() {
+    const datalist = document.getElementById('cust-secret-datalist');
+    if (!datalist) return;
+    try {
+        const areaName = document.getElementById('cust-area')?.value || '';
+        const matchedArea = areasList.find(a => a.name === areaName);
+        const targetId = matchedArea ? matchedArea.id : 'RADIUS';
+        const res = await fetch(`${API_BASE_URL}/api/mikrotik/secrets/${targetId}`);
+        if (res.ok) {
+            const list = await res.json();
+            datalist.innerHTML = (Array.isArray(list) ? list : []).map(s =>
+                `<option value="${radEscapeHtml(s.name)}">${radEscapeHtml(s.name)} (${radEscapeHtml(s.source || 'MIKROTIK')} • ${radEscapeHtml(s.profile || 'default')})</option>`
+            ).join('');
+            showToast(`Memuat ${Array.isArray(list) ? list.length : 0} secret PPPoE untuk pilihan pelanggan.`, 'success');
+        } else {
+            showToast('Gagal memuat daftar secret dari server.', 'error');
+        }
+    } catch (e) {
+        showToast('Gagal memuat daftar secret.', 'error');
+    }
+}
+
+window.toggleRadiusExternalDbFields = toggleRadiusExternalDbFields;
+window.toggleRadiusIsolirGroupField = toggleRadiusIsolirGroupField;
+window.loadRadiusConfigAndSecrets = loadRadiusConfigAndSecrets;
+window.saveRadiusConfig = saveRadiusConfig;
+window.testRadiusConfig = testRadiusConfig;
+window.loadRadiusSecrets = loadRadiusSecrets;
+window.renderRadiusSecretsTable = renderRadiusSecretsTable;
+window.openAddRadiusSecretModal = openAddRadiusSecretModal;
+window.radiusSecretAction = radiusSecretAction;
+window.syncCustomersToRadiusWeb = syncCustomersToRadiusWeb;
+window.loadCustomerSecretSuggestions = loadCustomerSecretSuggestions;
+
+
 
 
 

@@ -51,7 +51,8 @@ data class PembayaranData(
     val amountVal: Double,
     val amountFormatted: String,
     val area: String,
-    val adminName: String
+    val adminName: String,
+    val address: String = ""
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -136,8 +137,9 @@ fun PembayaranByAdminScreen(
                         payYear = itemYear,
                         amountVal = item.amount ?: 0.0,
                         amountFormatted = "Rp. ${String.format("%,d", (item.amount ?: 0.0).toLong()).replace(",", ".")}",
-                        area = item.area ?: "-",
-                        adminName = item.admin_name ?: "Unknown"
+                        area = item.customer_area?.takeIf { it.isNotBlank() } ?: item.area ?: "-",
+                        adminName = item.admin_name ?: "Unknown",
+                        address = item.customer_address?.takeIf { it.isNotBlank() } ?: item.area ?: ""
                     )
                 }
             } catch (e: Exception) {
@@ -243,7 +245,10 @@ fun PembayaranByAdminScreen(
                 val matchYear = (selectedBulan == "Semua Bulan" || item.payYear == 0 || item.payYear == currentYear)
                 
                 val matchArea = if (isCollector) {
-                    if (selectedArea == "Semua Area") {
+                    if (UserSession.isAddressAccessMode(currentUser)) {
+                        val addrAllowed = UserSession.isAddressAllowed(item.address, currentUser)
+                        addrAllowed && (selectedArea == "Semua Area" || item.area.equals(selectedArea, ignoreCase = true) || item.address.equals(selectedArea, ignoreCase = true))
+                    } else if (selectedArea == "Semua Area") {
                         allowedAreaNames.isEmpty() ||
                         allowedAreaNames.any { it.equals(item.area, ignoreCase = true) } ||
                         UserSession.isAreaNameAllowed(item.area)

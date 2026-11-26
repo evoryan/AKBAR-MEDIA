@@ -87,7 +87,7 @@ fun CustomersScreen(
 
     val customers = remember(localPelangganList, currentUser) {
         localPelangganList.map { it.toCustomer() }
-            .filter { UserSession.isAreaNameAllowed(it.area) }
+            .filter { UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
     }
 
     var isRefreshing by remember { mutableStateOf(false) }

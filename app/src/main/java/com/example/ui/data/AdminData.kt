@@ -11,7 +11,18 @@ enum class UserRole {
     SUPER_ADMIN, ADMIN, TEKNISI, COLLECTOR
 }
 
-data class AdminUser(val id: String, var name: String, var username: String, var role: UserRole, val token: String? = null, val db_name: String? = null, var area_id: String? = null, var avatar_url: String? = null)
+data class AdminUser(
+    val id: String,
+    var name: String,
+    var username: String,
+    var role: UserRole,
+    val token: String? = null,
+    val db_name: String? = null,
+    var area_id: String? = null,
+    var avatar_url: String? = null,
+    var access_type: String? = "area",
+    var allowed_addresses: String? = null
+)
 
 object UserSession {
     val currentUser = MutableStateFlow<AdminUser?>(null)
@@ -128,6 +139,8 @@ object UserSession {
             putString("user_db_name", user.db_name)
             putString("user_area_id", user.area_id)
             putString("user_avatar_url", user.avatar_url)
+            putString("user_access_type", user.access_type ?: "area")
+            putString("user_allowed_addresses", user.allowed_addresses ?: "semua")
             apply()
         }
         
@@ -159,7 +172,9 @@ object UserSession {
                         token = obj.optString("token"),
                         db_name = obj.optString("db_name"),
                         area_id = obj.optString("area_id"),
-                        avatar_url = obj.optString("avatar_url")
+                        avatar_url = obj.optString("avatar_url"),
+                        access_type = obj.optString("access_type", "area").ifBlank { "area" },
+                        allowed_addresses = obj.optString("allowed_addresses", "semua")
                     )
                 )
             }
@@ -184,6 +199,8 @@ object UserSession {
                 put("db_name", u.db_name ?: "")
                 put("area_id", u.area_id ?: "")
                 put("avatar_url", u.avatar_url ?: "")
+                put("access_type", u.access_type ?: "area")
+                put("allowed_addresses", u.allowed_addresses ?: "semua")
             }
             array.put(obj)
         }
@@ -206,6 +223,8 @@ object UserSession {
                 put("db_name", u.db_name ?: "")
                 put("area_id", u.area_id ?: "")
                 put("avatar_url", u.avatar_url ?: "")
+                put("access_type", u.access_type ?: "area")
+                put("allowed_addresses", u.allowed_addresses ?: "semua")
             }
             array.put(obj)
         }
@@ -284,6 +303,8 @@ object UserSession {
         val dbName = sharedPrefs.getString("user_db_name", null)
         val areaId = sharedPrefs.getString("user_area_id", "semua")
         val avatarUrl = sharedPrefs.getString("user_avatar_url", null)
+        val accessType = sharedPrefs.getString("user_access_type", "area") ?: "area"
+        val allowedAddresses = sharedPrefs.getString("user_allowed_addresses", "semua")
         
         if (id != null && name != null && username != null && roleString != null) {
             val role = try {
@@ -291,7 +312,18 @@ object UserSession {
             } catch (e: Exception) {
                 UserRole.ADMIN
             }
-            currentUser.value = AdminUser(id, name, username, role, token, dbName, areaId, avatarUrl)
+            currentUser.value = AdminUser(
+                id = id,
+                name = name,
+                username = username,
+                role = role,
+                token = token,
+                db_name = dbName,
+                area_id = areaId,
+                avatar_url = avatarUrl,
+                access_type = accessType,
+                allowed_addresses = allowedAddresses
+            )
             
             // Sinkronkan kembali isolasi notifikasi per database tenant saat session aktif dimuat
             updateTenantNotificationSubscription(context, dbName)
@@ -359,6 +391,58 @@ object UserSession {
         return false
     }
 
+    fun parseAllowedAddresses(raw: String?): List<String> {
+        val str = raw?.trim().orEmpty()
+        if (str.isBlank() || str.equals("semua", ignoreCase = true) || str == "[]") return emptyList()
+        return try {
+            val arr = org.json.JSONArray(str)
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank() && !item.equals("semua", ignoreCase = true)) {
+                    list.add(item)
+                }
+            }
+            list.distinctBy { it.lowercase() }
+        } catch (_: Exception) {
+            str.split("||", "\n")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("semua", ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+        }
+    }
+
+    fun isAddressAccessMode(user: AdminUser? = currentUser.value): Boolean {
+        val u = user ?: return false
+        return u.role == UserRole.COLLECTOR && u.access_type.equals("address", ignoreCase = true)
+    }
+
+    fun isAddressAllowed(address: String?, user: AdminUser? = currentUser.value): Boolean {
+        val u = user ?: return true
+        if (u.role == UserRole.SUPER_ADMIN) return true
+        if (!isAddressAccessMode(u)) return true
+        val allowed = parseAllowedAddresses(u.allowed_addresses)
+        if (allowed.isEmpty()) return true // "semua"
+        val target = address?.trim().orEmpty()
+        if (target.isBlank()) return false
+        for (entry in allowed) {
+            if (target.equals(entry, ignoreCase = true)) return true
+            val escaped = Regex.escape(entry)
+            val boundaryRegex = Regex("(?i)(^|[\\s,./\\-()])$escaped($|[\\s,./\\-()])")
+            if (boundaryRegex.containsMatchIn(target)) return true
+        }
+        return false
+    }
+
+    fun isCustomerAllowed(areaName: String?, address: String?): Boolean {
+        val user = currentUser.value ?: return true
+        if (user.role == UserRole.SUPER_ADMIN) return true
+        if (isAddressAccessMode(user)) {
+            return isAddressAllowed(address, user)
+        }
+        return isAreaNameAllowed(areaName)
+    }
+
     fun canManageAdmin(otherAdmin: AdminUser): Boolean {
         val user = currentUser.value ?: return false
         if (user.role == UserRole.SUPER_ADMIN) return true
@@ -369,6 +453,11 @@ object UserSession {
         // Check if their areas overlap
         val myAllowed = user.area_id?.split(",")?.filter { it.isNotBlank() } ?: return true
         if (myAllowed.contains("semua")) return true
+
+        // Allow managing address-scoped collectors created within the tenant
+        if (otherAdmin.role == UserRole.COLLECTOR && otherAdmin.access_type.equals("address", ignoreCase = true)) {
+            return true
+        }
         
         val otherAllowed = otherAdmin.area_id?.split(",")?.filter { it.isNotBlank() } ?: return false
         if (otherAllowed.contains("semua")) return false // standard admin cannot manage an admin who has access to all areas

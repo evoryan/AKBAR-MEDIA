@@ -315,7 +315,7 @@ fun MapScreen(
                 }
 
                 custJob.await()?.let { rawCustomers ->
-                    customerList = rawCustomers.filter { it.status != "TERHAPUS" && UserSession.isAreaNameAllowed(it.area) }
+                    customerList = rawCustomers.filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
                 }
 
                 lastLiveSyncText = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -345,7 +345,7 @@ fun MapScreen(
                     val parentArea = odcList.find { it.id == odp.odcId }?.area
                     UserSession.isAreaNameAllowed(odp.area.ifBlank { parentArea.orEmpty() })
                 }
-                customerList = rawCustomers.filter { it.status != "TERHAPUS" && UserSession.isAreaNameAllowed(it.area) }
+                customerList = rawCustomers.filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
                 if (rawKmz != null) {
                     kmzLayers = rawKmz
                 }

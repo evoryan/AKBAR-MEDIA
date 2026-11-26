@@ -48,6 +48,7 @@ fun DashboardScreen(
     onNavigateToGangguan: () -> Unit,
     onNavigateToInfoTenant: () -> Unit = {},
     onNavigateToMap: () -> Unit = {},
+    onNavigateToCloudNetwork: () -> Unit = onNavigateToMap,
     viewModel: DashboardViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -406,7 +407,7 @@ fun DashboardScreen(
                             is DashboardState.Success -> {
                                 val formatter = java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID"))
                                 val customers = state.pelangganList.map { it.toCustomer() }
-                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isAreaNameAllowed(it.area) }
+                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
                                 val amount = if (page == 0) {
                                     // Total Tagihan Sudah Dibayar (sinkron dengan card Total Tagihan Sudah Dibayar di BillingScreen)
                                     calculateTotalPaidBills(customers, state.tagihanList, selectedMonth, selectedYear)
@@ -479,7 +480,7 @@ fun DashboardScreen(
                             is DashboardState.Loading -> Text("...", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = textErrorPrimary)
                             is DashboardState.Success -> {
                                 val filteredCustomers = state.pelangganList.map { it.toCustomer() }
-                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isAreaNameAllowed(it.area) }
+                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
                                 val paidCount = filteredCustomers.count { customer ->
                                     isCustomerPaidForMonth(customer, selectedMonth, selectedYear, state.tagihanList)
                                 }
@@ -530,7 +531,7 @@ fun DashboardScreen(
                 menuItems.add { MenuItem(icon = Icons.Default.AccountTree, title = "Jaringan", tint = primaryBg, onClick = onNavigateToJaringan) }
                 menuItems.add { MenuItem(icon = Icons.Default.Book, title = "Pembukuan", tint = primaryBg, onClick = onNavigateToPembukuan) }
                 menuItems.add { MenuItem(icon = Icons.Default.Storage, title = "Stock Barang", tint = primaryBg, onClick = onNavigateToStockBarang) }
-                menuItems.add { MenuItem(icon = Icons.Default.Map, title = "Map", tint = primaryBg, testTag = "menu_map", onClick = onNavigateToMap) }
+                menuItems.add { MenuItem(icon = Icons.Default.CloudQueue, title = "Cloud Network", tint = primaryBg, testTag = "menu_cloud_network", onClick = onNavigateToCloudNetwork) }
                 menuItems.add { MenuItem(icon = Icons.Default.Settings, title = "Setting", tint = primaryBg, onClick = onNavigateToSetting) }
 
                 menuItems.chunked(4).forEach { rowItems ->
@@ -676,7 +677,15 @@ fun RowScope.MenuItem(
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
         }
         Spacer(modifier = Modifier.height(8.dp))
-        Text(title, fontSize = 10.sp, color = if (isDark) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A), fontWeight = FontWeight.Medium)
+        Text(
+            text = title,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            color = if (isDark) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A),
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

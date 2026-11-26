@@ -443,7 +443,7 @@ fun BillingScreen(
 
     val customers = remember(localPelangganList) {
         localPelangganList.map { it.toCustomer() }
-            .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isAreaNameAllowed(it.area) }
+            .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
     }
 
     var showCancelDialog by remember { mutableStateOf(false) }

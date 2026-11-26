@@ -162,14 +162,25 @@ fun AddCustomerScreen(
     val registerDatePickerState = rememberDatePickerState()
     val billingDatePickerState = rememberDatePickerState()
 
+    var radiusEnabled by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         try {
+            val radCfg = runCatching { ApiClient.apiService.getRadiusConfig() }.getOrNull()
+            radiusEnabled = radCfg?.enabled == true && (radCfg.mode == "radius" || radCfg.mode == "both")
             areas = ApiClient.apiService.getAreas()
             packages = ApiClient.apiService.getPackages()
             odps = ApiClient.apiService.getOdpList()
             customers = ApiClient.apiService.getCustomers()
             odcList = ApiClient.apiService.getOdcList()
             rasioList = ApiClient.apiService.getRasioList()
+            if (radiusEnabled && selectedArea == null) {
+                isLoadingSecrets = true
+                secrets = runCatching { ApiClient.apiService.getRadiusSecrets() }.getOrDefault(emptyList())
+                val radProfs = runCatching { ApiClient.apiService.getRadiusProfiles() }.getOrDefault(emptyList())
+                if (radProfs.isNotEmpty()) profiles = radProfs
+                isLoadingSecrets = false
+            }
         } catch (e: Exception) {
             // handle error
         }
@@ -181,11 +192,11 @@ fun AddCustomerScreen(
             secretInput = ""
             isLoadingSecrets = true
             
-            // Fetch Secrets
+            // Fetch Secrets (backend automatically routes to RADIUS or Hybrid if RADIUS is enabled)
             try {
                 secrets = ApiClient.apiService.getMikrotikSecrets(selectedArea!!.id)
             } catch (e: Exception) {
-                secrets = emptyList()
+                secrets = if (radiusEnabled) runCatching { ApiClient.apiService.getRadiusSecrets() }.getOrDefault(emptyList()) else emptyList()
             }
             
             // Fetch Profiles
@@ -376,15 +387,21 @@ fun AddCustomerScreen(
                             LazyColumn {
                                 items(filteredSecrets.size) { index ->
                                     val secret = filteredSecrets[index]
-                                    Text(
-                                        text = secret.name,
+                                    Column(
                                         modifier = Modifier.fillMaxWidth().clickable {
                                             selectedSecret = secret
                                             secretInput = secret.name
                                             showSecretDialog = false
                                             secretSearchQuery = ""
-                                        }.padding(16.dp)
-                                    )
+                                        }.padding(horizontal = 12.dp, vertical = 12.dp)
+                                    ) {
+                                        Text(text = secret.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(
+                                            text = "${secret.source.ifBlank { "MIKROTIK" }} • ${secret.profile.ifBlank { "default" }} • ${secret.status.ifBlank { "-" }}",
+                                            fontSize = 11.sp,
+                                            color = if (secret.source.contains("RADIUS", true)) Color(0xFF0284C7) else textSecondary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -463,24 +480,25 @@ fun AddCustomerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (newSecretUsername.isNotBlank() && newSecretPassword.isNotBlank() && selectedArea != null) {
+                        val targetId = selectedArea?.id ?: if (radiusEnabled) "RADIUS" else null
+                        if (newSecretUsername.isNotBlank() && newSecretPassword.isNotBlank() && targetId != null) {
                             isAddingSecret = true
                             coroutineScope.launch {
                                 try {
                                     ApiClient.apiService.addMikrotikSecret(
-                                        selectedArea!!.id,
+                                        targetId,
                                         mapOf(
-                                            "name" to newSecretUsername,
-                                            "password" to newSecretPassword,
-                                            "profile" to newSecretProfile
+                                            "name" to newSecretUsername.trim(),
+                                            "password" to newSecretPassword.trim(),
+                                            "profile" to newSecretProfile.ifBlank { "default" }
                                         )
                                     )
                                     // Refresh secrets
-                                    secrets = ApiClient.apiService.getMikrotikSecrets(selectedArea!!.id)
+                                    secrets = ApiClient.apiService.getMikrotikSecrets(targetId)
                                     
                                     // Select the newly added secret
-                                    selectedSecret = secrets.find { it.name == newSecretUsername } ?: selectedSecret
-                                    secretInput = selectedSecret?.name ?: newSecretUsername
+                                    selectedSecret = secrets.find { it.name == newSecretUsername.trim() } ?: selectedSecret
+                                    secretInput = selectedSecret?.name ?: newSecretUsername.trim()
                                     
                                     Toast.makeText(context, "Secret berhasil ditambahkan", Toast.LENGTH_SHORT).show()
                                     showAddSecretDialog = false
@@ -971,7 +989,7 @@ fun AddCustomerScreen(
                             label = { Text("PPPoE Secret", color = textSecondary) },
                             trailingIcon = {
                                 IconButton(onClick = {
-                                    if (selectedArea == null) {
+                                    if (selectedArea == null && !radiusEnabled) {
                                         Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu", Toast.LENGTH_SHORT).show()
                                     } else {
                                         showSecretDialog = true 
@@ -992,7 +1010,7 @@ fun AddCustomerScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                         OutlinedButton(
                             onClick = { 
-                                if (selectedArea == null) {
+                                if (selectedArea == null && !radiusEnabled) {
                                     Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu", Toast.LENGTH_SHORT).show()
                                 } else {
                                     showAddSecretDialog = true 
@@ -1003,7 +1021,7 @@ fun AddCustomerScreen(
                             border = androidx.compose.foundation.BorderStroke(1.dp, neonCyan),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("+ Tambah Secret Baru", fontWeight = FontWeight.Bold)
+                            Text(if (radiusEnabled) "+ Tambah Secret Baru (RADIUS)" else "+ Tambah Secret Baru", fontWeight = FontWeight.Bold)
                         }
                         
                         Spacer(modifier = Modifier.height(32.dp))

@@ -152,9 +152,9 @@
                         <span>Mikrotik & ACS</span>
                     </button>
 
-                    <button onclick="switchTab('map')" id="nav-map" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-slate-300 hover:bg-slate-800/80 hover:text-white">
-                        <i data-lucide="map" class="w-4.5 h-4.5"></i>
-                        <span>Map Jaringan</span>
+                    <button onclick="switchTab('cloud-network')" id="nav-cloud-network" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-slate-300 hover:bg-slate-800/80 hover:text-white">
+                        <i data-lucide="cloud" class="w-4.5 h-4.5"></i>
+                        <span>Cloud Network</span>
                     </button>
 
                     <p class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 mt-4 mb-1">Pengaturan</p>
@@ -319,12 +319,12 @@
                                     </div>
                                     <span class="text-xs font-semibold text-slate-200">Mikrotik/ACS</span>
                                 </button>
-                                <!-- Map Jaringan -->
-                                <button onclick="switchTab('map')" class="flex flex-col items-center gap-2.5 p-4 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-emerald-500/50 hover:bg-slate-800/80 transition group">
+                                <!-- Cloud Network -->
+                                <button onclick="switchTab('cloud-network')" class="flex flex-col items-center gap-2.5 p-4 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-emerald-500/50 hover:bg-slate-800/80 transition group">
                                     <div class="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition">
-                                        <i data-lucide="map" class="w-5 h-5"></i>
+                                        <i data-lucide="cloud" class="w-5 h-5"></i>
                                     </div>
-                                    <span class="text-xs font-semibold text-slate-200">Map</span>
+                                    <span class="text-xs font-semibold text-slate-200">Cloud Network</span>
                                 </button>
                                 <!-- Setting -->
                                 <button onclick="switchTab('setting')" class="flex flex-col items-center gap-2.5 p-4 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-500/50 hover:bg-slate-800/80 transition group">
@@ -1181,6 +1181,9 @@
                                 <button onclick="switchMikrotikSubTab('acs')" id="btn-mkt-subtab-acs" class="px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-400 hover:text-white">
                                     <i data-lucide="radio" class="w-4 h-4"></i> ACS & ONT Binding
                                 </button>
+                                <button onclick="switchMikrotikSubTab('radius')" id="btn-mkt-subtab-radius" class="px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-400 hover:text-white">
+                                    <i data-lucide="database" class="w-4 h-4"></i> RADIUS Server
+                                </button>
                             </div>
                         </div>
 
@@ -1564,6 +1567,148 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- SUBTAB 4: RADIUS SERVER (FreeRADIUS SQL & CoA) -->
+                        <div id="mkt-subtab-radius" class="hidden flex-col gap-6">
+                            <!-- RADIUS Configuration Card -->
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-6 flex flex-col gap-5">
+                                <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                                    <div>
+                                        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                                            <i data-lucide="database" class="w-5 h-5 text-cyan-400"></i> Konfigurasi FreeRADIUS Server (PPPoE)
+                                        </h3>
+                                        <p class="text-xs text-slate-400 mt-0.5">Kelola data secret PPPoE pelanggan melalui tabel FreeRADIUS SQL (radcheck, radusergroup, radreply, radacct) & CoA Disconnect RFC 5176.</p>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <button type="button" onclick="testRadiusConfig()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-cyan-500/30 text-xs font-bold transition flex items-center gap-1.5">
+                                            <i data-lucide="zap" class="w-4 h-4"></i> Test Koneksi
+                                        </button>
+                                        <button type="button" onclick="saveRadiusConfig()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-lg shadow-cyan-600/20">
+                                            <i data-lucide="save" class="w-4 h-4"></i> Simpan Konfigurasi
+                                        </button>
+                                        <button type="button" onclick="syncCustomersToRadiusWeb()" class="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 text-xs font-bold transition flex items-center gap-1.5">
+                                            <i data-lucide="refresh-cw" class="w-4 h-4"></i> Sync Pelanggan ke RADIUS
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div id="radius-test-banner" class="hidden rounded-xl p-3.5 text-xs border"></div>
+
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+                                        <div class="flex items-center justify-between">
+                                            <span class="text-xs font-bold text-white">Aktifkan RADIUS</span>
+                                            <input type="checkbox" id="radius-cfg-enabled" class="w-4 h-4 accent-cyan-500 cursor-pointer">
+                                        </div>
+                                        <div class="flex flex-col gap-1">
+                                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Mode Secret PPPoE</label>
+                                            <select id="radius-cfg-mode" class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500">
+                                                <option value="radius">RADIUS Saja (FreeRADIUS SQL)</option>
+                                                <option value="both">Hybrid (RADIUS + MikroTik)</option>
+                                                <option value="mikrotik">MikroTik Saja (Nonaktif)</option>
+                                            </select>
+                                        </div>
+                                        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                                            <input type="checkbox" id="radius-cfg-autosync" class="w-4 h-4 accent-cyan-500" checked>
+                                            <span>Auto-sync secret saat tambah/edit pelanggan</span>
+                                        </label>
+                                    </div>
+
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+                                        <div class="flex items-center justify-between">
+                                            <span class="text-xs font-bold text-white">Database FreeRADIUS</span>
+                                            <label class="flex items-center gap-1.5 text-[11px] text-cyan-400 cursor-pointer font-semibold">
+                                                <input type="checkbox" id="radius-cfg-samedb" onchange="toggleRadiusExternalDbFields()" class="w-4 h-4 accent-cyan-500" checked>
+                                                <span>Pakai DB Server Ini</span>
+                                            </label>
+                                        </div>
+                                        <div id="radius-cfg-ext-box" class="hidden grid-cols-2 gap-2">
+                                            <input type="text" id="radius-cfg-host" placeholder="Host / IP (127.0.0.1)" class="col-span-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                            <input type="number" id="radius-cfg-port" placeholder="Port (3306)" value="3306" class="col-span-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                            <input type="text" id="radius-cfg-dbname" placeholder="Nama DB (radius)" value="radius" class="col-span-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                            <input type="text" id="radius-cfg-user" placeholder="User DB (radius)" value="radius" class="col-span-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                            <input type="password" id="radius-cfg-pass" placeholder="Password DB (kosongkan jika tetap)" class="col-span-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                        </div>
+                                        <p id="radius-cfg-samedb-hint" class="text-[11px] text-slate-400">Tabel standar FreeRADIUS (radcheck, radreply, radusergroup, radacct) dibuat otomatis di database server ini.</p>
+                                    </div>
+
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-2.5">
+                                        <span class="text-xs font-bold text-white">Isolir & CoA Disconnect (RFC 5176)</span>
+                                        <div class="grid grid-cols-2 gap-2">
+                                            <select id="radius-cfg-isolir-method" onchange="toggleRadiusIsolirGroupField()" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                                <option value="reject">Auth-Type := Reject</option>
+                                                <option value="group">Pindah Group Isolir</option>
+                                            </select>
+                                            <input type="text" id="radius-cfg-isolir-group" placeholder="Group Isolir" value="ISOLIR" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                        </div>
+                                        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                                            <input type="checkbox" id="radius-cfg-coa-enabled" class="w-4 h-4 accent-cyan-500" checked>
+                                            <span>Kirim CoA Disconnect saat isolir / kick</span>
+                                        </label>
+                                        <div class="grid grid-cols-3 gap-2">
+                                            <input type="number" id="radius-cfg-coa-port" placeholder="3799" value="3799" class="col-span-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                            <input type="password" id="radius-cfg-coa-secret" placeholder="CoA Secret (kosongkan jika tetap)" class="col-span-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- RADIUS Secrets Summary & Table -->
+                            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                <div class="bg-[#151c2c] border border-cyan-500/30 rounded-2xl p-4 flex flex-col">
+                                    <span class="text-xs font-bold text-cyan-400 uppercase">Total Secret RADIUS</span>
+                                    <p class="text-2xl font-black text-white mt-1" id="rad-stat-total">0</p>
+                                </div>
+                                <div class="bg-[#151c2c] border border-emerald-500/30 rounded-2xl p-4 flex flex-col">
+                                    <span class="text-xs font-bold text-emerald-400 uppercase">Online (radacct)</span>
+                                    <p class="text-2xl font-black text-emerald-400 mt-1" id="rad-stat-online">0</p>
+                                </div>
+                                <div class="bg-[#151c2c] border border-slate-700 rounded-2xl p-4 flex flex-col">
+                                    <span class="text-xs font-bold text-slate-400 uppercase">Offline</span>
+                                    <p class="text-2xl font-black text-slate-300 mt-1" id="rad-stat-offline">0</p>
+                                </div>
+                                <div class="bg-[#151c2c] border border-rose-500/30 rounded-2xl p-4 flex flex-col">
+                                    <span class="text-xs font-bold text-rose-400 uppercase">Isolir / Disabled</span>
+                                    <p class="text-2xl font-black text-rose-400 mt-1" id="rad-stat-disabled">0</p>
+                                </div>
+                            </div>
+
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                <div class="relative w-full md:w-80">
+                                    <i data-lucide="search" class="w-4 h-4 text-slate-500 absolute left-3 top-2.5"></i>
+                                    <input type="text" id="rad-secret-search" oninput="renderRadiusSecretsTable()" placeholder="Cari username, profil, atau IP RADIUS..." class="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500">
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="loadRadiusSecrets()" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border border-slate-700">
+                                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh
+                                    </button>
+                                    <button type="button" onclick="openAddRadiusSecretModal()" class="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5">
+                                        <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Tambah Secret RADIUS
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl overflow-hidden">
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-left text-sm text-slate-300">
+                                        <thead class="bg-slate-900 text-xs text-slate-400 uppercase border-b border-slate-800">
+                                            <tr>
+                                                <th class="px-5 py-3.5">Username PPPoE</th>
+                                                <th class="px-5 py-3.5">Status</th>
+                                                <th class="px-5 py-3.5">Group / Profile</th>
+                                                <th class="px-5 py-3.5">IP / NAS / Uptime</th>
+                                                <th class="px-5 py-3.5 text-right">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="rad-secrets-table-body" class="divide-y divide-slate-800">
+                                            <tr>
+                                                <td colspan="5" class="px-6 py-10 text-center text-slate-500 text-xs">Klik Refresh untuk memuat data secret dari RADIUS.</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
@@ -1780,16 +1925,112 @@
                                             <th class="px-4 py-3">Nama Lengkap</th>
                                             <th class="px-4 py-3">Username</th>
                                             <th class="px-4 py-3">Role</th>
+                                            <th class="px-4 py-3">Hak Akses</th>
                                             <th class="px-4 py-3 text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody id="admins-table-body" class="divide-y divide-slate-800">
                                         <tr>
-                                            <td colspan="4" class="px-4 py-6 text-center text-slate-500">Memuat daftar admin...</td>
+                                            <td colspan="5" class="px-4 py-6 text-center text-slate-500">Memuat daftar admin...</td>
                                         </tr>
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= TAB: CLOUD NETWORK HUB ================= -->
+                <section id="tab-cloud-network" class="tab-content hidden">
+                    <div class="flex flex-col gap-6">
+                        <div class="bg-gradient-to-br from-[#131d2f] via-[#151c2c] to-[#0f172a] border border-cyan-500/25 rounded-2xl p-6 shadow-lg">
+                            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                <div>
+                                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 text-[11px] font-bold mb-2">
+                                        <i data-lucide="cloud" class="w-3.5 h-3.5"></i> CLOUD NETWORK SUITE
+                                    </div>
+                                    <h2 class="text-2xl font-bold tracking-tight text-white">Cloud Network</h2>
+                                    <p class="text-slate-400 text-sm mt-1">Pilih modul operasional jaringan: pemetaan Google Maps, pohon topologi FTTH, analisa Wi-Fi, atau kalkulator redaman optik.</p>
+                                </div>
+                                <div class="flex items-center gap-2 text-xs text-slate-400 bg-slate-900/80 border border-slate-800 px-3.5 py-2 rounded-xl">
+                                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                                    <span>4 Modul Tersedia</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                            <!-- Card 1: Map -->
+                            <button type="button" onclick="openCloudNetworkSubView('map')" class="text-left group bg-[#151c2c] hover:bg-[#192236] border border-slate-800 hover:border-emerald-500/50 rounded-2xl p-5 transition flex flex-col justify-between gap-4 shadow-sm">
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 group-hover:scale-105 transition">
+                                        <i data-lucide="map" class="w-6 h-6"></i>
+                                    </div>
+                                    <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">LIVE 15d</span>
+                                </div>
+                                <div>
+                                    <h3 class="text-base font-bold text-white group-hover:text-emerald-300 transition">Map</h3>
+                                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Google Maps GPS titik ODC, Rasio, ODP, pelanggan realtime, titik lokasi saya & overlay file .KMZ.</p>
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs font-semibold text-emerald-400">
+                                    <span>Buka Peta</span>
+                                    <i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition"></i>
+                                </div>
+                            </button>
+
+                            <!-- Card 2: Topologi -->
+                            <button type="button" onclick="openCloudNetworkSubView('topology')" class="text-left group bg-[#151c2c] hover:bg-[#192236] border border-slate-800 hover:border-sky-500/50 rounded-2xl p-5 transition flex flex-col justify-between gap-4 shadow-sm">
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 group-hover:scale-105 transition">
+                                        <i data-lucide="git-branch" class="w-6 h-6"></i>
+                                    </div>
+                                    <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">FTTH TREE</span>
+                                </div>
+                                <div>
+                                    <h3 class="text-base font-bold text-white group-hover:text-sky-300 transition">Topologi</h3>
+                                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Hirarki lengkap jalur distribusi ODC → Rasio → ODP → Pelanggan beserta status PPPoE & Rx ONT.</p>
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs font-semibold text-sky-400">
+                                    <span>Buka Topologi</span>
+                                    <i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition"></i>
+                                </div>
+                            </button>
+
+                            <!-- Card 3: Analisa Wifi -->
+                            <button type="button" onclick="openCloudNetworkSubView('wifi')" class="text-left group bg-[#151c2c] hover:bg-[#192236] border border-slate-800 hover:border-purple-500/50 rounded-2xl p-5 transition flex flex-col justify-between gap-4 shadow-sm">
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400 group-hover:scale-105 transition">
+                                        <i data-lucide="wifi" class="w-6 h-6"></i>
+                                    </div>
+                                    <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-400 border border-purple-500/30">SPEKTRUM</span>
+                                </div>
+                                <div>
+                                    <h3 class="text-base font-bold text-white group-hover:text-purple-300 transition">Analisa Wifi</h3>
+                                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Uji latensi & jitter realtime, panduan kanal 2.4/5 GHz & audit Wi-Fi ONT pelanggan dari GenieACS.</p>
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs font-semibold text-purple-400">
+                                    <span>Buka Analisa Wifi</span>
+                                    <i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition"></i>
+                                </div>
+                            </button>
+
+                            <!-- Card 4: Kalkulator Redaman -->
+                            <button type="button" onclick="openCloudNetworkSubView('redaman')" class="text-left group bg-[#151c2c] hover:bg-[#192236] border border-slate-800 hover:border-amber-500/50 rounded-2xl p-5 transition flex flex-col justify-between gap-4 shadow-sm">
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 group-hover:scale-105 transition">
+                                        <i data-lucide="calculator" class="w-6 h-6"></i>
+                                    </div>
+                                    <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">OPTIK dBm</span>
+                                </div>
+                                <div>
+                                    <h3 class="text-base font-bold text-white group-hover:text-amber-300 transition">Kalkulator Redaman</h3>
+                                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Simulasi link budget optik FTTH: SFP OLT TX, panjang FO, splice, konektor, splitter rasio & PLC.</p>
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs font-semibold text-amber-400">
+                                    <span>Buka Kalkulator</span>
+                                    <i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition"></i>
+                                </div>
+                            </button>
                         </div>
                     </div>
                 </section>
@@ -1799,6 +2040,9 @@
                     <div class="flex flex-col gap-5">
                         <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
                             <div>
+                                <button type="button" onclick="switchTab('cloud-network')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 mb-1.5">
+                                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Kembali ke Cloud Network
+                                </button>
                                 <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
                                     <i data-lucide="map" class="w-6 h-6 text-emerald-400"></i> Google Maps & Overlay KMZ
                                 </h2>
@@ -1919,6 +2163,381 @@
                                     <div id="map-points-list" class="flex flex-col gap-2 overflow-y-auto pr-1 flex-1">
                                         <p class="text-xs text-slate-500 text-center py-10">Memuat titik peta...</p>
                                     </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= TAB: TOPOLOGI FTTH (CLOUD NETWORK - ICONIC TREE) ================= -->
+                <section id="tab-cloud-topology" class="tab-content hidden">
+                    <div class="flex flex-col gap-4">
+                        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div>
+                                <button type="button" onclick="switchTab('cloud-network')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 mb-1.5">
+                                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Kembali ke Cloud Network
+                                </button>
+                                <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+                                    <i data-lucide="git-branch" class="w-6 h-6 text-sky-400"></i> Aktual Topologi Jaringan FTTH
+                                </h2>
+                                <p class="text-slate-400 text-sm">Diagram pohon ikon perangkat FTTH interaktif (Cloud → Area → ODC → Rasio → ODP → ONT). Klik/tap ikon untuk melihat detail.</p>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" onclick="toggleTopologyCanvasTheme()" id="btn-topo-theme" class="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-700 transition">
+                                    <i data-lucide="sun-moon" class="w-4 h-4 text-amber-400"></i> Kanvas: Terang
+                                </button>
+                                <button type="button" onclick="toggleTopologyShowCustomers()" id="btn-topo-toggle-ont" class="flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-3 py-2 rounded-xl text-xs font-semibold transition">
+                                    <i data-lucide="router" class="w-4 h-4"></i> Tampilkan ONT: Ya
+                                </button>
+                                <button type="button" onclick="toggleTopologyExpandAll()" id="btn-topo-expand-toggle" class="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-700 transition">
+                                    <i data-lucide="chevrons-down-up" class="w-4 h-4"></i> Ringkas ODP
+                                </button>
+                                <button type="button" onclick="loadCloudTopologyData()" class="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shadow-md">
+                                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> Segarkan
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="topo-stats-row" class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-xl p-3">
+                                <p class="text-[11px] text-slate-400">Total ODC</p>
+                                <p id="topo-stat-odc" class="text-lg font-bold text-purple-400">0</p>
+                            </div>
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-xl p-3">
+                                <p class="text-[11px] text-slate-400">Rasio Splitter</p>
+                                <p id="topo-stat-rasio" class="text-lg font-bold text-amber-400">0</p>
+                            </div>
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-xl p-3">
+                                <p class="text-[11px] text-slate-400">Total ODP</p>
+                                <p id="topo-stat-odp" class="text-lg font-bold text-sky-400">0</p>
+                            </div>
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-xl p-3">
+                                <p class="text-[11px] text-slate-400">Pelanggan Terhubung</p>
+                                <p id="topo-stat-cust" class="text-lg font-bold text-white">0</p>
+                            </div>
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-xl p-3">
+                                <p class="text-[11px] text-slate-400">PPPoE Online</p>
+                                <p id="topo-stat-online" class="text-lg font-bold text-emerald-400">0</p>
+                            </div>
+                        </div>
+
+                        <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            <div class="relative flex-1 max-w-md">
+                                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+                                <input type="text" id="topo-search" oninput="renderCloudTopologyTree()" placeholder="Pilih / cari perangkat, ODC, ODP, atau pelanggan..." class="w-full bg-[#111827] border border-slate-800 rounded-xl py-2 pl-9 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <select id="topo-filter-area" onchange="renderCloudTopologyTree(true)" class="bg-[#111827] border border-slate-800 rounded-xl py-2 px-3 text-xs text-slate-300">
+                                    <option value="">Semua Area</option>
+                                </select>
+                                <select id="topo-filter-status" onchange="renderCloudTopologyTree(true)" class="bg-[#111827] border border-slate-800 rounded-xl py-2 px-3 text-xs text-slate-300">
+                                    <option value="ALL">Semua Status</option>
+                                    <option value="ONLINE">Online Saja</option>
+                                    <option value="OFFLINE">Offline Saja</option>
+                                    <option value="ISOLIR">Isolir Saja</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Iconic Diagram Canvas + Tap-to-Inspect Drawer -->
+                        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                            <div id="cloud-topology-tree" class="xl:col-span-12 relative rounded-2xl border border-slate-700/80 overflow-hidden shadow-xl select-none" style="height: 620px; background-color: #ffffff;">
+                                <!-- Pannable / Zoomable Viewport -->
+                                <div id="topo-viewport" class="w-full h-full relative overflow-hidden cursor-grab active:cursor-grabbing" style="background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 24px 24px;">
+                                    <div id="topo-stage" class="absolute top-0 left-0 origin-top-left" style="transform: translate(0px, 0px) scale(1);">
+                                        <svg id="topo-edges-svg" class="pointer-events-none block"></svg>
+                                        <div id="topo-nodes-layer" class="absolute top-0 left-0 w-full h-full"></div>
+                                    </div>
+                                </div>
+
+                                <!-- Bottom-Left Legend (Ruijie Cloud Style) -->
+                                <div id="topo-legend-box" class="absolute bottom-3 left-3 z-20 bg-white/95 text-slate-700 border border-slate-200 rounded-xl px-3 py-2.5 shadow-md text-[11px] flex flex-col gap-1.5 backdrop-blur-sm">
+                                    <div class="flex items-center gap-2">
+                                        <span class="w-5 h-0.5 bg-emerald-500 inline-block"></span>
+                                        <span>Uplink / ONT Online</span>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="w-5 h-0.5 bg-blue-500 inline-block"></span>
+                                        <span>Fiber (ODC / Rasio / ODP)</span>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="w-5 border-t-2 border-dashed border-slate-400 inline-block"></span>
+                                        <span>ONT Offline</span>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="w-5 h-0.5 bg-rose-500 inline-block"></span>
+                                        <span>Isolir / Gangguan</span>
+                                    </div>
+                                </div>
+
+                                <!-- Bottom-Right Floating Zoom / Fit Controls & Timestamp -->
+                                <div class="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2">
+                                    <div class="bg-white/95 border border-slate-200 rounded-xl shadow-md overflow-hidden flex flex-col text-slate-700">
+                                        <button type="button" onclick="fitCloudTopologyView()" title="Fit / Tengah" class="w-9 h-9 flex items-center justify-center hover:bg-slate-100 transition border-b border-slate-200">
+                                            <i data-lucide="maximize-2" class="w-4 h-4"></i>
+                                        </button>
+                                        <button type="button" onclick="zoomCloudTopology(0.16)" title="Perbesar" class="w-9 h-9 flex items-center justify-center hover:bg-slate-100 transition border-b border-slate-200 text-base font-bold">+</button>
+                                        <button type="button" onclick="zoomCloudTopology(-0.16)" title="Perkecil" class="w-9 h-9 flex items-center justify-center hover:bg-slate-100 transition text-base font-bold">−</button>
+                                    </div>
+                                    <div id="topo-last-updated" class="bg-white/95 border border-slate-200 rounded-lg px-2.5 py-1 text-[10px] font-medium text-slate-500 shadow-sm">
+                                        Diperbarui pada: -
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Tap Icon Inspector Panel -->
+                            <div id="topo-info-drawer" class="hidden xl:col-span-4 bg-[#151c2c] border border-sky-500/35 rounded-2xl p-5 flex flex-col gap-4 shadow-xl" style="max-height: 620px; overflow-y: auto;">
+                                <div class="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                                    <div class="flex items-center gap-3 min-w-0">
+                                        <div id="topo-info-icon" class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0"></div>
+                                        <div class="min-w-0">
+                                            <span id="topo-info-kind" class="text-[10px] font-bold uppercase tracking-wider text-sky-400">PERANGKAT</span>
+                                            <h3 id="topo-info-title" class="text-base font-bold text-white truncate">-</h3>
+                                            <p id="topo-info-subtitle" class="text-xs text-slate-400 truncate">-</p>
+                                        </div>
+                                    </div>
+                                    <button type="button" onclick="closeTopologyInfoDrawer()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+                                        <i data-lucide="x" class="w-4 h-4"></i>
+                                    </button>
+                                </div>
+                                <div id="topo-info-body" class="flex flex-col gap-2 text-xs"></div>
+                                <div id="topo-info-children" class="flex flex-col gap-1.5"></div>
+                                <div id="topo-info-actions" class="pt-2 border-t border-slate-800 flex flex-wrap gap-2"></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= TAB: ANALISA WIFI (CLOUD NETWORK) ================= -->
+                <section id="tab-cloud-wifi" class="tab-content hidden">
+                    <div class="flex flex-col gap-5">
+                        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div>
+                                <button type="button" onclick="switchTab('cloud-network')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 mb-1.5">
+                                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Kembali ke Cloud Network
+                                </button>
+                                <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+                                    <i data-lucide="wifi" class="w-6 h-6 text-purple-400"></i> Analisa Wi-Fi & Kualitas Koneksi
+                                </h2>
+                                <p class="text-slate-400 text-sm">Pengukuran latensi/jitter realtime, panduan kanal 2.4/5 GHz, dan audit Wi-Fi ONT pelanggan via GenieACS.</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="runCloudWifiPingTest()" id="btn-cloud-wifi-ping" class="flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shadow-md">
+                                    <i data-lucide="activity" class="w-4 h-4"></i> Uji Latensi (10x Ping)
+                                </button>
+                                <button type="button" onclick="loadCloudWifiAcs(true)" class="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-700 transition">
+                                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> Segarkan ACS
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <!-- Ping & Jitter Monitor -->
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                                <div class="flex items-center justify-between">
+                                    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                        <i data-lucide="gauge" class="w-4 h-4 text-purple-400"></i> Latensi, Jitter & Telemetry Browser
+                                    </h3>
+                                    <span id="cloud-wifi-ping-status" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Siap Uji</span>
+                                </div>
+                                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                                        <p class="text-[10px] text-slate-400">Ping Terakhir</p>
+                                        <p id="cloud-wifi-ping-last" class="text-base font-bold text-white">-</p>
+                                    </div>
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                                        <p class="text-[10px] text-slate-400">Rata-rata</p>
+                                        <p id="cloud-wifi-ping-avg" class="text-base font-bold text-emerald-400">-</p>
+                                    </div>
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                                        <p class="text-[10px] text-slate-400">Jitter</p>
+                                        <p id="cloud-wifi-ping-jitter" class="text-base font-bold text-amber-400">-</p>
+                                    </div>
+                                    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                                        <p class="text-[10px] text-slate-400">Packet Loss</p>
+                                        <p id="cloud-wifi-ping-loss" class="text-base font-bold text-cyan-400">-</p>
+                                    </div>
+                                </div>
+                                <div id="cloud-wifi-ping-bars" class="h-24 bg-[#111827] border border-slate-800 rounded-xl p-3 flex items-end gap-1.5">
+                                    <p class="text-xs text-slate-500 m-auto">Tekan "Uji Latensi (10x Ping)" untuk mengukur respon server secara realtime.</p>
+                                </div>
+                                <div id="cloud-wifi-browser-net" class="text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-xl px-3.5 py-2.5">
+                                    Memeriksa informasi koneksi perangkat...
+                                </div>
+                            </div>
+
+                            <!-- Channel Reference -->
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                    <i data-lucide="radio" class="w-4 h-4 text-cyan-400"></i> Rekomendasi Kanal Wi-Fi Non-Overlapping
+                                </h3>
+                                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2">
+                                    <div class="flex items-center justify-between">
+                                        <span class="text-xs font-bold text-emerald-400">2.4 GHz (Lebar 20 MHz)</span>
+                                        <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold">Kanal Terbaik: 1 • 6 • 11</span>
+                                    </div>
+                                    <p class="text-[11px] text-slate-400 leading-relaxed">Hindari kanal 2, 3, 4, 7, 8, 9 karena saling tumpang tindih dengan kanal 1, 6, dan 11. Gunakan mode 20 MHz di area padat pelanggan agar tidak interferensi.</p>
+                                </div>
+                                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2">
+                                    <div class="flex items-center justify-between">
+                                        <span class="text-xs font-bold text-sky-400">5 GHz (Lebar 40 / 80 MHz)</span>
+                                        <span class="text-[10px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 font-bold">UNII-1 (36–48) &amp; UNII-3 (149–165)</span>
+                                    </div>
+                                    <p class="text-[11px] text-slate-400 leading-relaxed">Gunakan kanal 36, 40, 44, 48 atau 149, 153, 157, 161 agar bebas radar DFS dan stabil untuk paket kecepatan tinggi / gaming.</p>
+                                </div>
+                                <div class="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3.5 py-2.5">
+                                    Catatan: Pemindaian spektrum RF BSSID/RSSI sekitar tersedia langsung di aplikasi Android menggunakan modul Wi-Fi Scanner native. Di Web Portal ini Anda dapat melakukan uji latensi &amp; audit SSID ONT via GenieACS.
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- GenieACS ONT Wi-Fi Audit -->
+                        <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                <div>
+                                    <h3 class="text-base font-bold text-white">Audit Wi-Fi ONT Pelanggan (GenieACS)</h3>
+                                    <p class="text-xs text-slate-400">Pantau nama SSID, status ONT, Rx Power, dan jumlah perangkat aktif yang terhubung ke ONT.</p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <input type="text" id="cloud-wifi-search" oninput="renderCloudWifiAcsList()" placeholder="Cari SSID, PPPoE, atau SN..." class="bg-[#111827] border border-slate-800 rounded-xl py-2 px-3 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500 w-56">
+                                    <select id="cloud-wifi-area" onchange="renderCloudWifiAcsList()" class="bg-[#111827] border border-slate-800 rounded-xl py-2 px-3 text-xs text-slate-300">
+                                        <option value="">Semua Area</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div id="cloud-wifi-acs-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                                <p class="text-xs text-slate-400 col-span-full text-center py-8">Memuat data ONT GenieACS...</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= TAB: KALKULATOR REDAMAN (CLOUD NETWORK) ================= -->
+                <section id="tab-cloud-redaman" class="tab-content hidden">
+                    <div class="flex flex-col gap-5">
+                        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div>
+                                <button type="button" onclick="switchTab('cloud-network')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 mb-1.5">
+                                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Kembali ke Cloud Network
+                                </button>
+                                <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+                                    <i data-lucide="calculator" class="w-6 h-6 text-amber-400"></i> Kalkulator Redaman Optik FTTH
+                                </h2>
+                                <p class="text-slate-400 text-sm">Hitung link budget redaman kabel FO, sambungan splice, konektor, splitter rasio non-balance, dan PLC splitter.</p>
+                            </div>
+                            <button type="button" onclick="resetAttenuationCalculator()" class="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2 rounded-xl text-xs font-semibold border border-slate-700 transition self-start">
+                                <i data-lucide="rotate-ccw" class="w-4 h-4"></i> Reset Default
+                            </button>
+                        </div>
+
+                        <!-- Live Summary Banner -->
+                        <div id="redaman-summary-card" class="bg-gradient-to-br from-[#162032] to-[#111827] border border-amber-500/30 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-4 items-center">
+                            <div>
+                                <p class="text-xs text-slate-400">Estimasi Rx di ONT</p>
+                                <p id="redaman-result-rx" class="text-3xl font-extrabold text-emerald-400 mt-1">-13.50 dBm</p>
+                            </div>
+                            <div>
+                                <p class="text-xs text-slate-400">Total Redaman Jalur</p>
+                                <p id="redaman-result-total" class="text-xl font-bold text-white mt-1">18.50 dB</p>
+                            </div>
+                            <div>
+                                <p class="text-xs text-slate-400">Margin vs Batas -27 dBm</p>
+                                <p id="redaman-result-margin" class="text-xl font-bold text-cyan-400 mt-1">+13.50 dB</p>
+                            </div>
+                            <div class="flex sm:justify-end">
+                                <span id="redaman-result-status" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">SANGAT BAIK</span>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                            <!-- Parameter Input -->
+                            <div class="lg:col-span-2 bg-[#151c2c] border border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Daya TX SFP OLT (dBm)</label>
+                                    <input type="number" step="0.1" id="redaman-tx" value="5.0" oninput="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500">
+                                    <div class="flex gap-1.5 mt-2">
+                                        <button type="button" onclick="setOltTxPreset(3.0)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-[11px] font-semibold text-slate-300 border border-slate-700">B+ (+3.0)</button>
+                                        <button type="button" onclick="setOltTxPreset(5.0)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-[11px] font-semibold text-slate-300 border border-slate-700">C+ (+5.0)</button>
+                                        <button type="button" onclick="setOltTxPreset(7.0)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-[11px] font-semibold text-slate-300 border border-slate-700">C++ (+7.0)</button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Panjang Kabel FO (Meter)</label>
+                                    <input type="number" step="10" min="0" id="redaman-distance" value="1200" oninput="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500">
+                                    <select id="redaman-wavelength" onchange="recalcAttenuationBudget()" class="w-full mt-2 bg-[#111827] border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300">
+                                        <option value="0.35">1310 nm — Upstream (0.35 dB/km)</option>
+                                        <option value="0.25" selected>1490 nm — Downstream PON (0.25 dB/km)</option>
+                                        <option value="0.22">1550 nm — CATV / XGS-PON (0.22 dB/km)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Jumlah Sambungan Splicing (× 0.10 dB)</label>
+                                    <input type="number" min="0" id="redaman-splices" value="4" oninput="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Jumlah Konektor / Adapter (× 0.25 dB)</label>
+                                    <input type="number" min="0" id="redaman-connectors" value="4" oninput="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Splitter Rasio Non-Balance (FBT)</label>
+                                    <select id="redaman-ratio" onchange="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200">
+                                        <option value="0|0">Tidak Pakai (0 dB)</option>
+                                        <option value="20.5|0.35">1:99 (Drop 20.5 dB / Thru 0.35 dB)</option>
+                                        <option value="17.5|0.40">2:98 (Drop 17.5 dB / Thru 0.40 dB)</option>
+                                        <option value="13.7|0.55">5:95 (Drop 13.7 dB / Thru 0.55 dB)</option>
+                                        <option value="10.6|0.75">10:90 (Drop 10.6 dB / Thru 0.75 dB)</option>
+                                        <option value="8.8|0.95">15:85 (Drop 8.8 dB / Thru 0.95 dB)</option>
+                                        <option value="7.4|1.25">20:80 (Drop 7.4 dB / Thru 1.25 dB)</option>
+                                        <option value="6.4|1.50">25:75 (Drop 6.4 dB / Thru 1.50 dB)</option>
+                                        <option value="5.6|1.85">30:70 (Drop 5.6 dB / Thru 1.85 dB)</option>
+                                        <option value="4.9|2.20">35:65 (Drop 4.9 dB / Thru 2.20 dB)</option>
+                                        <option value="4.3|2.60">40:60 (Drop 4.3 dB / Thru 2.60 dB)</option>
+                                        <option value="3.8|3.00">45:55 (Drop 3.8 dB / Thru 3.00 dB)</option>
+                                        <option value="3.4|3.40">50:50 (Drop 3.4 dB / Thru 3.40 dB)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Port Splitter Rasio yang Dipakai</label>
+                                    <select id="redaman-ratio-port" onchange="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200">
+                                        <option value="DROP">Port Drop / Persentase Kecil (ke ODP Lokal)</option>
+                                        <option value="THRU">Port Thru / Terusan Utama (ke Rasio Berikutnya)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Splitter PLC Stage 1 (ODC / Distribusi)</label>
+                                    <select id="redaman-plc1" onchange="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200">
+                                        <option value="0">Tidak Pakai (0 dB)</option>
+                                        <option value="3.5">1:2 (3.5 dB)</option>
+                                        <option value="7.2">1:4 (7.2 dB)</option>
+                                        <option value="10.5" selected>1:8 (10.5 dB)</option>
+                                        <option value="13.8">1:16 (13.8 dB)</option>
+                                        <option value="17.2">1:32 (17.2 dB)</option>
+                                        <option value="20.5">1:64 (20.5 dB)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Splitter PLC Stage 2 (ODP)</label>
+                                    <select id="redaman-plc2" onchange="recalcAttenuationBudget()" class="w-full bg-[#111827] border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200">
+                                        <option value="0" selected>Tidak Pakai (0 dB)</option>
+                                        <option value="3.5">1:2 (3.5 dB)</option>
+                                        <option value="7.2">1:4 (7.2 dB)</option>
+                                        <option value="10.5">1:8 (10.5 dB)</option>
+                                        <option value="13.8">1:16 (13.8 dB)</option>
+                                        <option value="17.2">1:32 (17.2 dB)</option>
+                                        <option value="20.5">1:64 (20.5 dB)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Breakdown Box -->
+                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
+                                <h3 class="text-sm font-bold text-white border-b border-slate-800 pb-2.5">Rincian Link Budget</h3>
+                                <div id="redaman-breakdown" class="flex flex-col gap-2 text-xs"></div>
+                                <div class="mt-auto pt-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-1">
+                                    <p>• <span class="text-emerald-400 font-semibold">-8 s/d -22 dBm</span>: Sangat Baik</p>
+                                    <p>• <span class="text-sky-400 font-semibold">-22 s/d -25 dBm</span>: Baik / Normal</p>
+                                    <p>• <span class="text-amber-400 font-semibold">-25 s/d -27 dBm</span>: Peringatan (Tipis)</p>
+                                    <p>• <span class="text-rose-400 font-semibold">&lt; -27 dBm</span>: Kritis / Rawan LOS</p>
                                 </div>
                             </div>
                         </div>
@@ -2427,13 +3046,17 @@
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <!-- PPPoE Secret -->
                     <div class="flex flex-col gap-1.5">
-                        <label class="text-xs font-semibold text-slate-400">PPPOE SECRET / USERNAME</label>
-                        <input type="text" id="cust-username" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: akbar@wifi">
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-xs font-semibold text-slate-400">PPPOE SECRET / USERNAME</label>
+                            <button type="button" onclick="loadCustomerSecretSuggestions()" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold">Muat dari RADIUS/Mikrotik</button>
+                        </div>
+                        <input type="text" id="cust-username" list="cust-secret-datalist" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: akbar@wifi">
+                        <datalist id="cust-secret-datalist"></datalist>
                     </div>
                     <!-- PPPoE Password -->
                     <div class="flex flex-col gap-1.5">
-                        <label class="text-xs font-semibold text-slate-400">PPPOE PASSWORD (OPSIONAL)</label>
-                        <input type="text" id="cust-password" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Biarkan kosong jika tetap">
+                        <label class="text-xs font-semibold text-slate-400">PPPOE PASSWORD (OPSIONAL / SYNC RADIUS)</label>
+                        <input type="text" id="cust-password" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Isi untuk auto-sync ke RADIUS">
                     </div>
                     <!-- Paket Layanan -->
                     <div class="flex flex-col gap-1.5">
@@ -2567,41 +3190,86 @@
         </div>
     </div>
 
-    <!-- Modal: Tambah Admin Baru -->
+    <!-- Modal: Tambah / Edit Admin & Collector -->
     <div id="modal-admin" class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm hidden flex items-center justify-center z-50 p-4">
-        <div class="bg-[#151c2c] border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl flex flex-col">
+        <div class="bg-[#151c2c] border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl flex flex-col max-h-[90vh]">
             <div class="p-6 border-b border-slate-800 flex items-center justify-between">
-                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                <h3 id="modal-admin-title" class="text-lg font-bold text-white flex items-center gap-2">
                     <i data-lucide="user-plus" class="w-5 h-5 text-emerald-400"></i> Tambah Akun Admin / Operator
                 </h3>
                 <button onclick="closeModal('modal-admin')" class="text-slate-400 hover:text-white transition">
                     <i data-lucide="x" class="w-5 h-5"></i>
                 </button>
             </div>
-            <form id="form-admin" class="p-6 flex flex-col gap-4" onsubmit="saveNewAdmin(event)">
-                <div class="flex flex-col gap-1.5">
-                    <label class="text-xs font-semibold text-slate-400">NAMA LENGKAP</label>
-                    <input type="text" id="adm-name" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Misal: Budi Santoso">
+            <form id="form-admin" class="p-6 flex flex-col gap-4 overflow-y-auto" onsubmit="saveNewAdmin(event)">
+                <input type="hidden" id="adm-id" value="">
+                <input type="hidden" id="adm-access-type" value="area">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="flex flex-col gap-1.5">
+                        <label class="text-xs font-semibold text-slate-400">NAMA LENGKAP</label>
+                        <input type="text" id="adm-name" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Misal: Budi Santoso">
+                    </div>
+                    <div class="flex flex-col gap-1.5">
+                        <label class="text-xs font-semibold text-slate-400">USERNAME</label>
+                        <input type="text" id="adm-username" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="budi_ops">
+                    </div>
                 </div>
-                <div class="flex flex-col gap-1.5">
-                    <label class="text-xs font-semibold text-slate-400">USERNAME</label>
-                    <input type="text" id="adm-username" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="budi_ops">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="flex flex-col gap-1.5">
+                        <label id="adm-password-label" class="text-xs font-semibold text-slate-400">PASSWORD</label>
+                        <input type="password" id="adm-password" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Minimal 6 karakter">
+                    </div>
+                    <div class="flex flex-col gap-1.5">
+                        <label class="text-xs font-semibold text-slate-400">ROLE</label>
+                        <select id="adm-role" onchange="onAdminRoleChanged()" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200">
+                            <option value="ADMIN">ADMIN</option>
+                            <option value="TEKNISI">TEKNISI / LAPANGAN</option>
+                            <option value="COLLECTOR">COLLECTOR / PENAGIH</option>
+                            <option value="KASIR">KASIR / KEUANGAN</option>
+                        </select>
+                    </div>
                 </div>
-                <div class="flex flex-col gap-1.5">
-                    <label class="text-xs font-semibold text-slate-400">PASSWORD</label>
-                    <input type="password" id="adm-password" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Minimal 6 karakter">
+
+                <!-- Pilihan Tipe Hak Akses khusus Collector -->
+                <div id="adm-collector-access-type-wrap" class="hidden flex flex-col gap-2">
+                    <label class="text-xs font-semibold text-slate-400">HAK AKSES COLLECTOR BERDASARKAN</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button type="button" id="adm-btn-access-area" onclick="setAdminAccessType('area')" class="px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-cyan-500/15 border-cyan-500 text-cyan-300">
+                            <i data-lucide="map" class="w-4 h-4"></i> Berdasarkan Area
+                        </button>
+                        <button type="button" id="adm-btn-access-address" onclick="setAdminAccessType('address')" class="px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200">
+                            <i data-lucide="map-pin" class="w-4 h-4"></i> Berdasarkan Alamat
+                        </button>
+                    </div>
                 </div>
-                <div class="flex flex-col gap-1.5">
-                    <label class="text-xs font-semibold text-slate-400">ROLE</label>
-                    <select id="adm-role" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200">
-                        <option value="ADMIN">ADMIN</option>
-                        <option value="TEKNISI">TEKNISI / LAPANGAN</option>
-                        <option value="KASIR">KASIR / KEUANGAN</option>
-                    </select>
+
+                <!-- Akses Berdasarkan Area -->
+                <div id="adm-area-access-wrap" class="flex flex-col gap-2">
+                    <label class="text-xs font-semibold text-slate-400">AKSES AREA</label>
+                    <div id="adm-area-checkbox-list" class="bg-slate-900 border border-slate-800 rounded-xl p-3 max-h-40 overflow-y-auto flex flex-col gap-2 text-xs text-slate-200">
+                        <span class="text-slate-500">Memuat daftar area...</span>
+                    </div>
                 </div>
-                <div class="p-4 border-t border-slate-800 flex justify-end gap-3 mt-2">
+
+                <!-- Akses Berdasarkan Alamat (Collector) -->
+                <div id="adm-address-access-wrap" class="hidden flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                        <label class="text-xs font-semibold text-purple-300">PILIH AKSES ALAMAT PELANGGAN</label>
+                        <span id="adm-address-count-badge" class="text-[11px] font-bold text-purple-400">Semua Alamat</span>
+                    </div>
+                    <input type="text" id="adm-address-search" oninput="renderAdminAddressCheckboxes()" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200" placeholder="Cari alamat pelanggan...">
+                    <div class="flex gap-2">
+                        <input type="text" id="adm-custom-address" class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200" placeholder="Tambah alamat / dusun / RT khusus...">
+                        <button type="button" onclick="addCustomAdminAddress()" class="px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition">+ Tambah</button>
+                    </div>
+                    <div id="adm-address-checkbox-list" class="bg-slate-900 border border-purple-500/40 rounded-xl p-3 max-h-44 overflow-y-auto flex flex-col gap-2 text-xs text-slate-200">
+                        <span class="text-slate-500">Memuat daftar alamat pelanggan...</span>
+                    </div>
+                </div>
+
+                <div class="pt-4 border-t border-slate-800 flex justify-end gap-3 mt-1">
                     <button type="button" onclick="closeModal('modal-admin')" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium transition">Batal</button>
-                    <button type="submit" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold transition shadow-md">Simpan Admin</button>
+                    <button type="submit" id="adm-submit-btn" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold transition shadow-md">Simpan Admin</button>
                 </div>
             </form>
         </div>

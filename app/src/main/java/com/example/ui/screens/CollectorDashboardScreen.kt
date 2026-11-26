@@ -201,10 +201,25 @@ fun CollectorDashboardScreen(
         syncAllData()
     }
 
+    // Customer computations for selected month & year
+    val customers = remember(localPelangganList, currentUser) {
+        localPelangganList.map { it.toCustomer() }
+            .filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+    }
+
     // Filter allowed areas for the Collector
-    val allowedAreas = remember(currentUser, areaList) {
+    val allowedAreas = remember(currentUser, areaList, customers) {
         val user = currentUser ?: return@remember emptyList<Area>()
-        if (user.role == UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
+        if (UserSession.isAddressAccessMode(user)) {
+            val allowedAddrList = UserSession.parseAllowedAddresses(user.allowed_addresses)
+            if (allowedAddrList.isEmpty()) {
+                areaList
+            } else {
+                val custAreaNames = customers.map { it.area.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+                if (custAreaNames.isEmpty()) emptyList()
+                else areaList.filter { custAreaNames.contains(it.name.trim().lowercase()) || custAreaNames.contains(it.id.trim().lowercase()) }
+            }
+        } else if (user.role == UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
             areaList
         } else {
             val allowedIds = user.area_id?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
@@ -214,7 +229,10 @@ fun CollectorDashboardScreen(
 
     val areaAccessText = remember(currentUser, areaList) {
         val user = currentUser ?: return@remember "Loading..."
-        if (user.role == UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
+        if (UserSession.isAddressAccessMode(user)) {
+            val addrList = UserSession.parseAllowedAddresses(user.allowed_addresses)
+            if (addrList.isEmpty()) "Semua Alamat" else "Alamat: ${addrList.joinToString(", ")}"
+        } else if (user.role == UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
             "Semua Area"
         } else {
             val allowedIds = user.area_id?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
@@ -227,12 +245,6 @@ fun CollectorDashboardScreen(
                 names.joinToString(", ")
             }
         }
-    }
-
-    // Customer computations for selected month & year
-    val customers = remember(localPelangganList) {
-        localPelangganList.map { it.toCustomer() }
-            .filter { it.status != "TERHAPUS" && UserSession.isAreaNameAllowed(it.area) }
     }
 
     val unpaidCustomers = remember(customers, localTagihanList, selectedMonth, selectedYear) {

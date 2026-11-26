@@ -62,6 +62,7 @@ fun SettingScreen(
     onNavigateToSinkronisasi: () -> Unit,
     onNavigateToBotWa: () -> Unit = {},
     onNavigateToManageTenant: () -> Unit = {},
+    onNavigateToRadiusSettings: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val bgMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF0A0A0A) else androidx.compose.ui.graphics.Color(0xFFF1F5F9)
@@ -289,7 +290,9 @@ fun SettingScreen(
                                             token = loginRes.token,
                                             db_name = loginRes.db_name,
                                             area_id = loginRes.area_id,
-                                            avatar_url = loginRes.avatar_url
+                                            avatar_url = loginRes.avatar_url,
+                                            access_type = loginRes.access_type ?: "area",
+                                            allowed_addresses = loginRes.allowed_addresses
                                         )
                                         UserSession.saveAccountToMultiList(context, newAcc)
                                         savedMultiAccounts = UserSession.getSavedAccounts(context)
@@ -540,9 +543,18 @@ fun SettingScreen(
                             SettingItem(
                                 icon = Icons.Default.Sync,
                                 title = "Sinkronisasi",
-                                subtitle = "Cek secret Mikrotik yang belum digunakan",
+                                subtitle = "Cek secret Mikrotik / RADIUS yang belum digunakan",
                                 iconTint = textMain,
                                 onClick = onNavigateToSinkronisasi
+                            )
+                            shownItems++
+                            HorizontalDivider(color = cardBorder)
+                            SettingItem(
+                                icon = Icons.Default.Dns,
+                                title = "Pengaturan RADIUS",
+                                subtitle = "FreeRADIUS SQL, mode secret PPPoE & CoA Disconnect",
+                                iconTint = textMain,
+                                onClick = onNavigateToRadiusSettings
                             )
                             shownItems++
                         }

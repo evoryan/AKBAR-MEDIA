@@ -1,12 +1,13 @@
 const express = require('express');
 const cron = require('node-cron');
-const { RouterOSClient } = require('routeros-client');
 const cors = require('cors');
 const axios = require('axios');
 const mysql = require('mysql2/promise');
 const jwt = require('jsonwebtoken');
 const { sendTenantNotification } = require('./fcm_service');
 const whatsappGateway = require('./wahaService');
+const radiusService = require('./radiusService');
+const mikrotikPool = require('./mikrotikPool');
 require('dotenv').config();
 
 const fs = require('fs');
@@ -102,58 +103,10 @@ app.use('/api/tenant/whatsapp', whatsappGateway.router);
 
 app.get('/api/ping', (req, res) => res.json({ status: 'ok' }));
 
-async function connectMikrotik(client, timeoutMs = 3000) {
-    let timeoutId;
-    let isFinished = false;
-
-    const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => {
-            isFinished = true;
-            reject(new Error('Connection timed out'));
-        }, timeoutMs);
-    });
-
-    const connectPromise = client.connect();
-    connectPromise.catch(() => {}); // Prevent unhandled rejections in the background
-
-    try {
-        const api = await Promise.race([
-            connectPromise.then(api => {
-                if (isFinished) {
-                    try { client.close(); } catch (_) {}
-                    throw new Error('Connection timed out');
-                }
-                clearTimeout(timeoutId);
-                return api;
-            }),
-            timeoutPromise
-        ]);
-        return api;
-    } catch (err) {
-        clearTimeout(timeoutId);
-        try { client.close(); } catch (_) {}
-        throw err;
-    }
-}
-
 function handleMikrotikError(error, res, actionName = "Mikrotik error") {
     console.error(`${actionName}:`, error);
     
-    const isOffline = (
-        error.code === 'ECONNRESET' ||
-        error.errno === -104 ||
-        error.errno === 'ECONNRESET' ||
-        (error.message && (
-            error.message.includes('ECONNRESET') ||
-            error.message.includes('-104') ||
-            error.message.includes('timed out') ||
-            error.message.includes('Timeout') ||
-            error.message.includes('ETIMEDOUT') ||
-            error.message.includes('EHOSTUNREACH') ||
-            error.message.includes('ENETUNREACH') ||
-            error.message.includes('ECONNREFUSED')
-        ))
-    );
+    const isOffline = mikrotikPool.isConnectionError(error);
 
     if (isOffline) {
         return res.status(504).json({
@@ -167,24 +120,21 @@ function handleMikrotikError(error, res, actionName = "Mikrotik error") {
     });
 }
 
-async function runWithMikrotik(area, action, res, actionName = "Mikrotik operation") {
-    if (!area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) {
+/**
+ * Menjalankan perintah API MikroTik melalui Singleton Persistent Connection Pool:
+ * - Mempertahankan satu sesi aktif per router (tanpa connect/close per request)
+ * - Mengecek status koneksi & auto-reconnect otomatis jika terputus/timeout
+ * - Menggunakan antrean perintah (command queue / lock) per router agar bebas race condition
+ * - Dilengkapi keep-alive otomatis (/system/identity/print tiap 60 detik saat idle)
+ */
+async function runWithMikrotik(area, action, res, actionName = "Mikrotik operation", options = {}) {
+    if (!area || !area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) {
         if (res) return res.status(400).json({ error: "Mikrotik credentials incomplete" });
         throw new Error("Mikrotik credentials incomplete");
     }
 
-    const [host, port] = area.routerIp.split(':');
-    const client = new RouterOSClient({
-        host: host,
-        user: area.mikrotikUser,
-        password: area.mikrotikPassword,
-        port: parseInt(port) || 8728,
-        timeout: 3000
-    });
-
     try {
-        const api = await connectMikrotik(client, 3000);
-        const result = await action(api);
+        const result = await mikrotikPool.execute(area, action, options);
         return result;
     } catch (error) {
         if (res) {
@@ -192,8 +142,6 @@ async function runWithMikrotik(area, action, res, actionName = "Mikrotik operati
             return null;
         }
         throw error;
-    } finally {
-        try { client.close(); } catch (_) {}
     }
 }
 
@@ -253,21 +201,57 @@ async function isolateCustomerInMikrotik(pool, customerId) {
     let activeKicked = false;
     let matchedSecretName = null;
     let mikrotikError = null;
+    let radiusDisabled = false;
+    let radiusCoaAck = false;
+    let radiusError = null;
 
-    for (const area of candidateAreas) {
-        try {
-            await runWithMikrotik(area, async (api) => {
-                const secretMenu = api.menu('/ppp/secret');
-                for (const name of candidateNames) {
-                    const secrets = await secretMenu.where('name', name).get();
-                    if (secrets && secrets.length > 0) {
-                        const sId = secrets[0]['.id'] || secrets[0]['id'];
-                        await secretMenu.set({ disabled: 'yes' }, sId);
-                        secretDisabled = true;
-                        matchedSecretName = name;
-                        console.log(`[ISOLIR] Secret "${name}" berhasil di-disable pada Mikrotik area "${area.name || area.id}"`);
+    // 1. Cek apakah RADIUS aktif -> disable secret di FreeRADIUS & kirim CoA Disconnect
+    let radiusCfg = null;
+    try {
+        radiusCfg = await radiusService.getRadiusConfig(pool);
+    } catch (_) {}
+    const useRadius = Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
+    const useMikrotik = !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
 
-                        // Cari secret pelanggan terkait di ppp/active connection, hapus dari active connection
+    if (useRadius) {
+        for (const name of candidateNames) {
+            try {
+                const radRes = await radiusService.disableRadiusSecret(pool, name);
+                if (radRes && radRes.found) {
+                    radiusDisabled = true;
+                    radiusCoaAck = Boolean(radRes.coaAck);
+                    secretDisabled = true;
+                    if (radiusCoaAck) activeKicked = true;
+                    matchedSecretName = name;
+                    console.log(`[ISOLIR][RADIUS] Secret "${name}" berhasil di-isolir di RADIUS (CoA ACK: ${radiusCoaAck})`);
+                    break;
+                }
+            } catch (err) {
+                radiusError = err.message;
+                console.error(`[ISOLIR][RADIUS] Error isolir "${name}":`, err.message);
+            }
+        }
+    }
+
+    // 2. Jalankan isolir di Mikrotik (atau kick sesi aktif Mikrotik jika CoA belum ACK)
+    if (useMikrotik || (useRadius && !radiusCoaAck)) {
+        for (const area of candidateAreas) {
+            try {
+                await runWithMikrotik(area, async (api) => {
+                    const secretMenu = api.menu('/ppp/secret');
+                    for (const name of candidateNames) {
+                        if (useMikrotik) {
+                            const secrets = await secretMenu.where('name', name).get();
+                            if (secrets && secrets.length > 0) {
+                                const sId = secrets[0]['.id'] || secrets[0]['id'];
+                                await secretMenu.set({ disabled: 'yes' }, sId);
+                                secretDisabled = true;
+                                matchedSecretName = name;
+                                console.log(`[ISOLIR] Secret "${name}" berhasil di-disable pada Mikrotik area "${area.name || area.id}"`);
+                            }
+                        }
+
+                        // Hapus active connection PPPoE (berlaku baik untuk secret lokal Mikrotik maupun user RADIUS)
                         try {
                             const activeMenu = api.menu('/ppp/active');
                             const actives = await activeMenu.where('name', name).get();
@@ -277,6 +261,7 @@ async function isolateCustomerInMikrotik(pool, customerId) {
                                     if (actId) {
                                         await activeMenu.remove(actId);
                                         activeKicked = true;
+                                        if (!matchedSecretName) matchedSecretName = name;
                                         console.log(`[ISOLIR] Active connection "${name}" berhasil dihapus dari Mikrotik area "${area.name || area.id}"`);
                                     }
                                 }
@@ -284,14 +269,15 @@ async function isolateCustomerInMikrotik(pool, customerId) {
                         } catch (actErr) {
                             console.error("[ISOLIR] Error removing active connection:", actErr.message);
                         }
-                        break;
+
+                        if (secretDisabled && activeKicked) break;
                     }
-                }
-            });
-            if (secretDisabled) break;
-        } catch (err) {
-            console.error(`[ISOLIR] Gagal konek Mikrotik area ${area.name || area.id}:`, err.message);
-            mikrotikError = err.message;
+                });
+                if (secretDisabled && activeKicked) break;
+            } catch (err) {
+                console.error(`[ISOLIR] Gagal konek Mikrotik area ${area.name || area.id}:`, err.message);
+                mikrotikError = err.message;
+            }
         }
     }
 
@@ -307,20 +293,27 @@ async function isolateCustomerInMikrotik(pool, customerId) {
     ).catch(e => console.error("Error updating tagihan_bulanan status to ISOLIR:", e.message));
 
     let message = "Pelanggan berhasil diisolir";
-    if (secretDisabled) {
+    if (radiusDisabled && secretDisabled) {
+        const targetText = useMikrotik ? 'RADIUS & Mikrotik' : 'RADIUS';
+        message += ` (Secret "${matchedSecretName}" diisolir di ${targetText}`;
+        message += activeKicked ? ` & koneksi aktif diputus)` : `)`;
+    } else if (secretDisabled) {
         message += ` (Secret "${matchedSecretName}" di-disable di Mikrotik`;
         message += activeKicked ? ` & koneksi aktif diputus)` : `)`;
-    } else if (candidateAreas.length === 0) {
+    } else if (useRadius && radiusError) {
+        message += ` di database (RADIUS error: ${radiusError})`;
+    } else if (candidateAreas.length === 0 && !useRadius) {
         message += " di database (Router Mikrotik belum disetting)";
     } else if (mikrotikError) {
         message += ` di database (Mikrotik offline: ${mikrotikError})`;
     } else {
-        message += " di database (Secret tidak ditemukan di router Mikrotik)";
+        message += " di database (Secret tidak ditemukan di RADIUS/Mikrotik)";
     }
 
     return {
         success: true,
         secretDisabled,
+        radiusDisabled,
         activeKicked,
         secretName: matchedSecretName,
         message
@@ -375,39 +368,67 @@ async function enableMikrotikSecretForCustomer(pool, customerId) {
     }
 
     let secretReEnabled = false;
+    let radiusReEnabled = false;
     let matchedSecretName = null;
 
-    for (const area of candidateAreas) {
-        try {
-            await runWithMikrotik(area, async (api) => {
-                const secretMenu = api.menu('/ppp/secret');
-                for (const name of candidateNames) {
-                    const secrets = await secretMenu.where('name', name).get();
-                    if (secrets && secrets.length > 0) {
-                        const secret = secrets[0];
-                        const sId = secret['.id'] || secret['id'];
-                        const isDisabled = secret['disabled'] === 'yes' || secret['disabled'] === 'true' || secret['disabled'] === true;
-                        if (isDisabled) {
-                            await secretMenu.set({ disabled: 'no' }, sId);
-                            secretReEnabled = true;
-                            matchedSecretName = name;
-                            console.log(`[BUKA ISOLIR] Secret "${name}" berhasil di-enable di Mikrotik area "${area.name || area.id}"`);
-                        } else {
-                            console.log(`[BUKA ISOLIR] Secret "${name}" sudah dalam keadaan aktif di Mikrotik area "${area.name || area.id}"`);
-                        }
-                        break;
-                    }
+    let radiusCfg = null;
+    try {
+        radiusCfg = await radiusService.getRadiusConfig(pool);
+    } catch (_) {}
+    const useRadius = Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
+    const useMikrotik = !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
+
+    if (useRadius) {
+        for (const name of candidateNames) {
+            try {
+                const radRes = await radiusService.enableRadiusSecret(pool, name);
+                if (radRes && radRes.found) {
+                    radiusReEnabled = true;
+                    secretReEnabled = true;
+                    matchedSecretName = name;
+                    console.log(`[BUKA ISOLIR][RADIUS] Secret "${name}" berhasil di-enable di RADIUS`);
+                    break;
                 }
-            });
-            if (secretReEnabled) break;
-        } catch (err) {
-            console.error(`[BUKA ISOLIR] Gagal konek Mikrotik area ${area.name || area.id}:`, err.message);
+            } catch (err) {
+                console.error(`[BUKA ISOLIR][RADIUS] Gagal enable "${name}":`, err.message);
+            }
+        }
+    }
+
+    if (useMikrotik) {
+        for (const area of candidateAreas) {
+            try {
+                await runWithMikrotik(area, async (api) => {
+                    const secretMenu = api.menu('/ppp/secret');
+                    for (const name of candidateNames) {
+                        const secrets = await secretMenu.where('name', name).get();
+                        if (secrets && secrets.length > 0) {
+                            const secret = secrets[0];
+                            const sId = secret['.id'] || secret['id'];
+                            const isDisabled = secret['disabled'] === 'yes' || secret['disabled'] === 'true' || secret['disabled'] === true;
+                            if (isDisabled) {
+                                await secretMenu.set({ disabled: 'no' }, sId);
+                                secretReEnabled = true;
+                                matchedSecretName = name;
+                                console.log(`[BUKA ISOLIR] Secret "${name}" berhasil di-enable di Mikrotik area "${area.name || area.id}"`);
+                            } else {
+                                console.log(`[BUKA ISOLIR] Secret "${name}" sudah dalam keadaan aktif di Mikrotik area "${area.name || area.id}"`);
+                            }
+                            break;
+                        }
+                    }
+                });
+                if (secretReEnabled && !useRadius) break;
+            } catch (err) {
+                console.error(`[BUKA ISOLIR] Gagal konek Mikrotik area ${area.name || area.id}:`, err.message);
+            }
         }
     }
 
     return {
         success: true,
         secretReEnabled,
+        radiusReEnabled,
         secretName: matchedSecretName
     };
 }
@@ -723,11 +744,154 @@ function isDemoTenant(req) {
 }
 
 
+// Helper to normalize & enforce collector address/area access rights
+function normalizeAccessType(role, rawType) {
+    const upperRole = String(role || 'ADMIN').toUpperCase();
+    const cleaned = String(rawType || 'area').trim().toLowerCase();
+    if (upperRole === 'COLLECTOR' && cleaned === 'address') {
+        return 'address';
+    }
+    return 'area';
+}
+
+function parseAllowedAddresses(raw) {
+    if (raw === undefined || raw === null) return { isAll: true, list: [] };
+    if (Array.isArray(raw)) {
+        const cleaned = [...new Set(raw.map(v => String(v || '').trim()).filter(Boolean))];
+        if (cleaned.length === 0 || cleaned.some(v => v.toLowerCase() === 'semua')) {
+            return { isAll: true, list: [] };
+        }
+        return { isAll: false, list: cleaned.slice(0, 200).map(v => v.slice(0, 200)) };
+    }
+    const str = String(raw).trim();
+    if (!str || str.toLowerCase() === 'semua' || str === '[]') {
+        return { isAll: true, list: [] };
+    }
+    try {
+        const parsed = JSON.parse(str);
+        if (Array.isArray(parsed)) {
+            const cleaned = [...new Set(parsed.map(v => String(v || '').trim()).filter(Boolean))];
+            if (cleaned.length === 0 || cleaned.some(v => v.toLowerCase() === 'semua')) {
+                return { isAll: true, list: [] };
+            }
+            return { isAll: false, list: cleaned.slice(0, 200).map(v => v.slice(0, 200)) };
+        }
+    } catch (_) {}
+    // Fallback delimiter support (|| or newline)
+    const parts = str.split(/\|\||\r?\n/).map(v => v.trim()).filter(Boolean);
+    if (parts.length === 0 || parts.some(v => v.toLowerCase() === 'semua')) {
+        return { isAll: true, list: [] };
+    }
+    return { isAll: false, list: [...new Set(parts)].slice(0, 200).map(v => v.slice(0, 200)) };
+}
+
+function normalizeAllowedAddressesForStorage(raw) {
+    const parsed = parseAllowedAddresses(raw);
+    if (parsed.isAll || parsed.list.length === 0) return 'semua';
+    return JSON.stringify(parsed.list);
+}
+
+function escapeRegExpForAddress(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isAddressMatched(customerAddress, allowedList) {
+    if (!Array.isArray(allowedList) || allowedList.length === 0) return true;
+    const target = String(customerAddress || '').trim();
+    if (!target) return false;
+    const targetLower = target.toLowerCase();
+    for (const entry of allowedList) {
+        const cleanEntry = String(entry || '').trim();
+        if (!cleanEntry) continue;
+        if (targetLower === cleanEntry.toLowerCase()) return true;
+        try {
+            const boundaryRe = new RegExp(`(^|[\\s,./\\-()])${escapeRegExpForAddress(cleanEntry)}($|[\\s,./\\-()])`, 'i');
+            if (boundaryRe.test(target)) return true;
+        } catch (_) {}
+    }
+    return false;
+}
+
+async function getUserAccessScope(req) {
+    const jwtUser = req.user || null;
+    if (!jwtUser) {
+        return { role: 'SUPER_ADMIN', accessType: 'area', isAll: true, isCustomerAllowed: () => true };
+    }
+    let dbUser = jwtUser;
+    try {
+        if (jwtUser.id) {
+            const [rows] = await masterPool.query(
+                'SELECT id, role, area_id, access_type, allowed_addresses FROM users WHERE id = ? LIMIT 1',
+                [jwtUser.id]
+            );
+            if (rows && rows.length > 0) {
+                dbUser = rows[0];
+            }
+        }
+    } catch (_) {}
+
+    const role = String(dbUser.role || 'ADMIN').toUpperCase();
+    if (role === 'SUPER_ADMIN') {
+        return { role, accessType: 'area', isAll: true, isCustomerAllowed: () => true };
+    }
+
+    const accessType = normalizeAccessType(role, dbUser.access_type);
+    if (role === 'COLLECTOR' && accessType === 'address') {
+        const parsed = parseAllowedAddresses(dbUser.allowed_addresses);
+        return {
+            role,
+            accessType: 'address',
+            isAll: parsed.isAll,
+            allowedAddresses: parsed.list,
+            isCustomerAllowed: (customer) => {
+                if (parsed.isAll) return true;
+                const addr = customer ? (customer.address || customer.alamat || customer.customer_address || '') : '';
+                return isAddressMatched(addr, parsed.list);
+            }
+        };
+    }
+
+    const rawArea = String(dbUser.area_id || 'semua').trim();
+    const areaTokens = rawArea.split(',').map(v => v.trim()).filter(Boolean);
+    const isAllAreas = !rawArea || areaTokens.length === 0 || areaTokens.some(v => v.toLowerCase() === 'semua');
+    let areaMap = [];
+    if (!isAllAreas && req.pool) {
+        try {
+            const [aRows] = await req.pool.query('SELECT id, name FROM areas').catch(() => [[]]);
+            areaMap = aRows || [];
+        } catch (_) {}
+    }
+    const allowedAreaLower = new Set(areaTokens.map(v => v.toLowerCase()));
+    for (const a of areaMap) {
+        if (allowedAreaLower.has(String(a.id).toLowerCase()) && a.name) {
+            allowedAreaLower.add(String(a.name).trim().toLowerCase());
+        }
+        if (a.name && allowedAreaLower.has(String(a.name).trim().toLowerCase())) {
+            allowedAreaLower.add(String(a.id).toLowerCase());
+        }
+    }
+
+    return {
+        role,
+        accessType: 'area',
+        isAll: isAllAreas,
+        allowedAreaTokens: areaTokens,
+        isCustomerAllowed: (customer) => {
+            if (isAllAreas) return true;
+            const cArea = String((customer && (customer.customer_area || customer.area)) || '').trim().toLowerCase();
+            if (!cArea) return true;
+            return allowedAreaLower.has(cArea);
+        }
+    };
+}
+
 // Auto-update schema to avoid errors if user doesn't run init.sql
 async function updateSchema() {
     try {
         await masterPool.query(`ALTER TABLE users ADD COLUMN is_demo TINYINT(1) DEFAULT 0`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN area_id VARCHAR(100) DEFAULT 'semua'`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE users ADD COLUMN access_type VARCHAR(20) DEFAULT 'area'`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE users ADD COLUMN allowed_addresses TEXT DEFAULT NULL`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN avatar_url TEXT`).catch(e=>{});
         await masterPool.query(`CREATE TABLE IF NOT EXISTS pembukuan (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -937,46 +1101,64 @@ initAllDatabases();
 app.use(tenantContext);
 app.get('/api/dashboard/pppoe-offline', async (req, res) => {
     try {
-        const [areas] = await req.pool.query('SELECT * FROM areas');
-        
-        const promises = areas.map(async (area) => {
-            if (!area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) return [];
+        const radiusCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const useRadius = Boolean(radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
+        const useMikrotik = !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
+
+        const offlineMap = new Map();
+
+        if (useRadius) {
+            try {
+                const radOffline = await radiusService.getRadiusOfflineSecrets(req.pool);
+                for (const item of radOffline) {
+                    const k = String(item.name || '').trim().toLowerCase();
+                    if (k) offlineMap.set(k, item);
+                }
+            } catch (radErr) {
+                console.error('[DASHBOARD][RADIUS] Error fetching offline secrets:', radErr.message);
+            }
+        }
+
+        if (useMikrotik) {
+            const [areas] = await req.pool.query('SELECT * FROM areas');
             
-            const [host, portStr] = area.routerIp.split(':');
-            const port = parseInt(portStr) || 8728;
-            const client = new RouterOSClient({
-                host, user: area.mikrotikUser, password: area.mikrotikPassword, port, timeout: 3000
+            const promises = areas.map(async (area) => {
+                if (!area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) return [];
+                
+                try {
+                    return await mikrotikPool.execute(area, async (api) => {
+                        const activeMenu = api.menu('/ppp/active');
+                        const actives = await activeMenu.get();
+                        
+                        const secretMenu = api.menu('/ppp/secret');
+                        const secrets = await secretMenu.get();
+                        
+                        const activeNames = new Set(actives.map(a => a.name));
+                        const offline = secrets.filter(s => !activeNames.has(s.name) && s.disabled !== 'true' && s.disabled !== true);
+                        
+                        return offline.map(o => ({
+                            name: o.name || '',
+                            lastLogoff: o['last-logged-out'] || 'Unknown',
+                            area: area.name || '',
+                            source: 'MIKROTIK'
+                        }));
+                    }, { connectTimeoutMs: 3000, commandTimeoutMs: 10000 });
+                } catch (err) {
+                    console.error(`Error connecting to mikrotik for area ${area.name}:`, err.message);
+                    return [];
+                }
             });
             
-            try {
-                const api = await connectMikrotik(client, 3000);
-                
-                const activeMenu = api.menu('/ppp/active');
-                const actives = await activeMenu.get();
-                
-                const secretMenu = api.menu('/ppp/secret');
-                const secrets = await secretMenu.get();
-                
-                const activeNames = new Set(actives.map(a => a.name));
-                const offline = secrets.filter(s => !activeNames.has(s.name) && s.disabled !== 'true' && s.disabled !== true);
-                
-                return offline.map(o => ({
-                    name: o.name || '',
-                    lastLogoff: o['last-logged-out'] || 'Unknown',
-                    area: area.name || ''
-                }));
-            } catch (err) {
-                console.error(`Error connecting to mikrotik for area ${area.name}:`, err.message);
-                return [];
-            } finally {
-                try { client.close(); } catch (_) {}
+            const results = await Promise.all(promises);
+            for (const item of results.flat()) {
+                const k = String(item.name || '').trim().toLowerCase();
+                if (k && !offlineMap.has(k)) {
+                    offlineMap.set(k, item);
+                }
             }
-        });
+        }
         
-        const results = await Promise.all(promises);
-        const offlineList = results.flat();
-        
-        res.json(offlineList);
+        res.json(Array.from(offlineMap.values()));
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Terjadi kesalahan server" });
@@ -997,9 +1179,13 @@ app.post('/api/billing/pay', async (req, res) => {
         const skipNotification = req.body.skipNotification;
         const isBulk = req.body.isBulk;
         
-        // Get customer name
-        const [customers] = await req.pool.query('SELECT name, price, discount, additionalCost1, additionalCost2 FROM customers WHERE id = ?', [customerId]);
+        // Get customer details & enforce collector access scope
+        const [customers] = await req.pool.query('SELECT id, name, area, address, price, discount, additionalCost1, additionalCost2 FROM customers WHERE id = ?', [customerId]);
         if (customers.length === 0) return res.status(404).json({ error: "Customer not found" });
+        const accessScope = await getUserAccessScope(req);
+        if (accessScope.role === 'COLLECTOR' && !accessScope.isCustomerAllowed(customers[0])) {
+            return res.status(403).json({ error: "Akses ditolak: pelanggan berada di luar hak akses Anda." });
+        }
         const customerName = customers[0].name;
         
         // Ensure table exists
@@ -1150,13 +1336,15 @@ app.post('/api/billing/pay-bulk', async (req, res) => {
         await req.pool.query(`ALTER TABLE pembukuan ADD COLUMN admin_name VARCHAR(100)`).catch(e=>{});
         await req.pool.query(`ALTER TABLE tagihan_bulanan ADD COLUMN admin_name VARCHAR(100)`).catch(e=>{});
 
+        const bulkScope = await getUserAccessScope(req);
         for (const item of payments) {
             const customerId = item.customerId || item.customer_id || item.id;
             const adminName = item.adminName || item.receivedBy || (req.user ? req.user.username : 'Admin');
             let totalAmount = item.totalAmount !== undefined && item.totalAmount !== null ? Number(item.totalAmount) : null;
             const months = item.months;
-            const [customers] = await req.pool.query('SELECT name, price, discount, additionalCost1, additionalCost2 FROM customers WHERE id = ?', [customerId]);
+            const [customers] = await req.pool.query('SELECT id, name, area, address, price, discount, additionalCost1, additionalCost2 FROM customers WHERE id = ?', [customerId]);
             if (customers.length === 0) continue;
+            if (bulkScope.role === 'COLLECTOR' && !bulkScope.isCustomerAllowed(customers[0])) continue;
             const customerName = customers[0].name;
 
             if (totalAmount === null || isNaN(totalAmount) || totalAmount === 0) {
@@ -1489,13 +1677,22 @@ app.post('/api/login', async (req, res) => {
 
             const { password: userPassword, ...userWithoutPassword } = user;
             userWithoutPassword.id = userWithoutPassword.id.toString();
+            userWithoutPassword.access_type = normalizeAccessType(user.role, user.access_type);
+            userWithoutPassword.allowed_addresses = user.allowed_addresses || 'semua';
             
             // Assuming the users table in master db has a 'db_name' column
             const db_name = user.db_name || 'app_db';
             const is_demo = user.is_demo === 1 || user.is_demo === true ? 1 : 0;
             
             const token = jwt.sign(
-                { id: user.id, username: user.username, role: user.role, db_name: db_name, is_demo: is_demo }, 
+                {
+                    id: user.id,
+                    username: user.username,
+                    role: user.role,
+                    db_name: db_name,
+                    is_demo: is_demo,
+                    access_type: userWithoutPassword.access_type
+                }, 
                 JWT_SECRET, 
                 { expiresIn: '365d' }
             );
@@ -1529,6 +1726,33 @@ app.delete('/api/wa/history', async (req, res) => {
     }
 });
 
+app.get('/api/customers/addresses', async (req, res) => {
+    try {
+        if (!req.pool) return res.json([]);
+        await ensureTenantTables(req.pool).catch(() => {});
+        const [rows] = await req.pool.query(
+            `SELECT area, TRIM(COALESCE(address, '')) AS address
+             FROM customers
+             WHERE address IS NOT NULL AND TRIM(address) != ''
+               AND (status IS NULL OR status != 'TERHAPUS')`
+        ).catch(() => [[]]);
+        const scope = await getUserAccessScope(req);
+        const uniqueSet = new Map();
+        for (const r of (rows || [])) {
+            if (!scope.isCustomerAllowed(r)) continue;
+            const addr = String(r.address || '').trim();
+            if (!addr) continue;
+            const key = addr.toLowerCase();
+            if (!uniqueSet.has(key)) uniqueSet.set(key, addr);
+        }
+        const sorted = Array.from(uniqueSet.values()).sort((a, b) => a.localeCompare(b, 'id'));
+        res.json(sorted);
+    } catch (error) {
+        console.error("API /api/customers/addresses error:", error.message);
+        res.json([]);
+    }
+});
+
 app.get('/api/customers', async (req, res) => {
     try {
         if (!req.pool) {
@@ -1536,7 +1760,11 @@ app.get('/api/customers', async (req, res) => {
         }
         await ensureTenantTables(req.pool).catch(()=>{});
         const [rows] = await req.pool.query('SELECT * FROM customers').catch(() => [[]]);
-        const customers = (rows || []).map(r => {
+        const scope = await getUserAccessScope(req);
+        const scopedRows = (scope.role === 'COLLECTOR')
+            ? (rows || []).filter(r => scope.isCustomerAllowed(r))
+            : (rows || []);
+        const customers = scopedRows.map(r => {
             const desc1 = r.additionalCostDesc1 || r.additional_cost_desc1 || r.additionalcostdesc1 || r.additionalCostdesc1 || '';
             const desc2 = r.additionalCostDesc2 || r.additional_cost_desc2 || r.additionalcostdesc2 || r.additionalCostdesc2 || '';
             const add1 = r.additionalCost1 || r.additionalcost1 || r.additional_cost1 || '';
@@ -1621,33 +1849,33 @@ app.get('/api/sync', async (req, res) => {
                     let status = 'Offline';
 
                     if (area.routerIp && area.mikrotikUser && area.mikrotikPassword) {
-                        const [host, portStr] = area.routerIp.split(':');
-                        const port = parseInt(portStr) || 8728;
-                        const client = new RouterOSClient({
-                            host, user: area.mikrotikUser, password: area.mikrotikPassword, port, timeout: 2000
-                        });
-
                         try {
-                            const api = await connectMikrotik(client, 2000);
-                            const resourceMenu = api.menu('/system/resource');
-                            const resources = await resourceMenu.get();
-                            const resource = resources[0];
+                            const stats = await mikrotikPool.execute(area, async (api) => {
+                                const resourceMenu = api.menu('/system/resource');
+                                const resources = await resourceMenu.get();
+                                const resource = resources[0];
 
-                            const pppoeActiveMenu = api.menu('/ppp/active');
-                            const actives = await pppoeActiveMenu.get();
-                            
-                            const pppSecretMenu = api.menu('/ppp/secret');
-                            const allSecrets = await pppSecretMenu.get();
+                                const pppoeActiveMenu = api.menu('/ppp/active');
+                                const actives = await pppoeActiveMenu.get();
+                                
+                                const pppSecretMenu = api.menu('/ppp/secret');
+                                const allSecrets = await pppSecretMenu.get();
 
-                            cpuLoad = (resource && resource['cpu-load'] !== undefined) ? resource['cpu-load'] + '%' : '0%';
-                            uptime = (resource && resource['uptime']) || 'Unknown';
-                            activePppoe = actives.length.toString();
-                            offlinePppoe = (allSecrets.length - actives.length).toString();
+                                return {
+                                    cpuLoad: (resource && resource['cpu-load'] !== undefined) ? resource['cpu-load'] + '%' : '0%',
+                                    uptime: (resource && resource['uptime']) || 'Unknown',
+                                    activePppoe: actives.length.toString(),
+                                    offlinePppoe: Math.max(0, allSecrets.length - actives.length).toString()
+                                };
+                            }, { connectTimeoutMs: 2500, commandTimeoutMs: 7000 });
+
+                            cpuLoad = stats.cpuLoad;
+                            uptime = stats.uptime;
+                            activePppoe = stats.activePppoe;
+                            offlinePppoe = stats.offlinePppoe;
                             status = 'Online';
                         } catch (err) {
                             status = 'Offline';
-                        } finally {
-                            try { client.close(); } catch (_) {}
                         }
                     }
 
@@ -1671,8 +1899,19 @@ app.get('/api/sync', async (req, res) => {
         const [routerStatus] = await req.pool.query('SELECT * FROM status_router_terakhir').catch(() => [[]]);
         const [gangguan] = await req.pool.query('SELECT * FROM gangguan ORDER BY id DESC').catch(() => [[]]);
 
+        const syncScope = await getUserAccessScope(req);
+        const scopedCustomers = (syncScope.role === 'COLLECTOR')
+            ? (customers || []).filter(c => syncScope.isCustomerAllowed(c))
+            : (customers || []);
+        const allowedCustIdSet = (syncScope.role === 'COLLECTOR')
+            ? new Set(scopedCustomers.map(c => String(c.id)))
+            : null;
+        const scopedTagihan = allowedCustIdSet
+            ? (tagihan || []).filter(t => allowedCustIdSet.has(String(t.customer_id)))
+            : (tagihan || []);
+
         res.json({
-            customers: (customers || []).map(c => {
+            customers: scopedCustomers.map(c => {
                 const desc1 = c.additionalCostDesc1 || c.additional_cost_desc1 || c.additionalcostdesc1 || c.additionalCostdesc1 || '';
                 const desc2 = c.additionalCostDesc2 || c.additional_cost_desc2 || c.additionalcostdesc2 || c.additionalCostdesc2 || '';
                 const add1 = c.additionalCost1 || c.additionalcost1 || c.additional_cost1 || '';
@@ -1710,7 +1949,7 @@ app.get('/api/sync', async (req, res) => {
                     serial_number: snModem
                 };
             }),
-            tagihan: (tagihan || []).map(t => ({
+            tagihan: scopedTagihan.map(t => ({
                 ...t,
                 id: (t.id != null ? t.id.toString() : ''),
                 customer_id: (t.customer_id != null ? t.customer_id.toString() : null),
@@ -2035,7 +2274,8 @@ app.get('/api/pembayaran', async (req, res) => {
         let query = `
             SELECT 
                 t.id, t.bulan, t.tahun, t.amount, t.admin_name, t.created_at,
-                c.name as customer_name, c.phone, c.address as area
+                c.name as customer_name, c.phone, c.address as area,
+                c.area as customer_area, c.address as customer_address
             FROM tagihan_bulanan t
             JOIN customers c ON t.customer_id = c.id
             WHERE (t.status = 'LUNAS CASH' OR t.status LIKE '%LUNAS%')
@@ -2057,7 +2297,11 @@ app.get('/api/pembayaran', async (req, res) => {
 
         query += ` ORDER BY t.created_at DESC`;
         const [rows] = await req.pool.query(query, params);
-        res.json(rows);
+        const payScope = await getUserAccessScope(req);
+        const scopedRows = (payScope.role === 'COLLECTOR')
+            ? (rows || []).filter(r => payScope.isCustomerAllowed(r))
+            : (rows || []);
+        res.json(scopedRows);
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Terjadi kesalahan server" });
@@ -2707,7 +2951,11 @@ app.delete('/api/map/kmz/:id', async (req, res) => {
 app.delete('/api/areas/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const [oldAreaRows] = await req.pool.query('SELECT routerIp, mikrotikUser, mikrotikPassword FROM areas WHERE id = ?', [id]).catch(() => [[]]);
         await req.pool.query('DELETE FROM areas WHERE id = ?', [id]);
+        if (oldAreaRows && oldAreaRows[0] && oldAreaRows[0].routerIp) {
+            mikrotikPool.invalidateRouter(oldAreaRows[0]);
+        }
         res.json({ message: "Area berhasil dihapus" });
     } catch (error) {
         console.error("Error menghapus area:", error);
@@ -2729,8 +2977,9 @@ const handleUpdateArea = async (req, res) => {
         await req.pool.query(`ALTER TABLE areas ADD COLUMN acsUser VARCHAR(255) DEFAULT ''`).catch(e=>{});
         await req.pool.query(`ALTER TABLE areas ADD COLUMN acsPassword VARCHAR(255) DEFAULT ''`).catch(e=>{});
 
-        const [oldRows] = await req.pool.query('SELECT name FROM areas WHERE id = ?', [id]).catch(() => [[]]);
-        const oldName = (oldRows && oldRows[0]) ? oldRows[0].name : null;
+        const [oldRows] = await req.pool.query('SELECT name, routerIp, mikrotikUser, mikrotikPassword FROM areas WHERE id = ?', [id]).catch(() => [[]]);
+        const oldArea = (oldRows && oldRows[0]) ? oldRows[0] : null;
+        const oldName = oldArea ? oldArea.name : null;
 
         try {
             await req.pool.query(
@@ -2743,6 +2992,15 @@ const handleUpdateArea = async (req, res) => {
                 'UPDATE areas SET name = ?, description = ? WHERE id = ?',
                 [name || '', description || '', id]
             );
+        }
+
+        // Jika IP/port/kredensial MikroTik berubah, invalidasi sesi persisten lama agar reconnect pakai kredensial baru
+        if (oldArea && (
+            oldArea.routerIp !== (routerIp || '') ||
+            oldArea.mikrotikUser !== (mikrotikUser || '') ||
+            oldArea.mikrotikPassword !== (mikrotikPassword || '')
+        )) {
+            mikrotikPool.invalidateRouter(oldArea);
         }
 
         if (oldName && name && oldName !== name) {
@@ -2764,8 +3022,16 @@ app.post('/api/areas/:id', handleUpdateArea);
 app.get('/api/admins', async (req, res) => {
     try {
         const db_name = req.user ? req.user.db_name : 'app_db';
-        const [rows] = await masterPool.query('SELECT id, name, username, role, area_id FROM users WHERE db_name = ?', [db_name]);
-        const admins = rows.map(r => ({ ...r, id: r.id.toString() }));
+        const [rows] = await masterPool.query(
+            'SELECT id, name, username, role, area_id, access_type, allowed_addresses FROM users WHERE db_name = ?',
+            [db_name]
+        );
+        const admins = rows.map(r => ({
+            ...r,
+            id: r.id.toString(),
+            access_type: normalizeAccessType(r.role, r.access_type),
+            allowed_addresses: r.allowed_addresses || 'semua'
+        }));
         res.json(admins);
     } catch (error) {
         console.error(error);
@@ -2808,6 +3074,10 @@ app.get('/api/stock_history', async (req, res) => {
 
 app.delete('/api/admins/:id', async (req, res) => {
     try {
+        const callerRole = String(req.user?.role || '').toUpperCase();
+        if (callerRole !== 'SUPER_ADMIN' && callerRole !== 'ADMIN') {
+            return res.status(403).json({ error: "Akses ditolak: hanya Admin yang dapat menghapus akun." });
+        }
         const db_name = req.user ? req.user.db_name : 'app_db';
         await masterPool.query('DELETE FROM users WHERE id = ? AND db_name = ?', [req.params.id, db_name]);
         res.json({ message: "Admin berhasil dihapus" });
@@ -2937,6 +3207,13 @@ app.delete('/api/customers/:id', async (req, res) => {
 app.post('/api/customers/:id/isolir', async (req, res) => {
     try {
         const customerId = req.params.id;
+        const isoScope = await getUserAccessScope(req);
+        if (isoScope.role === 'COLLECTOR') {
+            const [cRows] = await req.pool.query('SELECT id, area, address FROM customers WHERE id = ?', [customerId]).catch(() => [[]]);
+            if (!cRows.length || !isoScope.isCustomerAllowed(cRows[0])) {
+                return res.status(403).json({ error: "Akses ditolak: pelanggan di luar hak akses Anda." });
+            }
+        }
         const result = await isolateCustomerInMikrotik(req.pool, customerId);
         if (!result.success) {
             return res.status(404).json({ error: result.error || "Pelanggan tidak ditemukan" });
@@ -2951,6 +3228,13 @@ app.post('/api/customers/:id/isolir', async (req, res) => {
 app.post('/api/customers/:id/buka-isolir', async (req, res) => {
     try {
         const customerId = req.params.id;
+        const openScope = await getUserAccessScope(req);
+        if (openScope.role === 'COLLECTOR') {
+            const [cRows] = await req.pool.query('SELECT id, area, address FROM customers WHERE id = ?', [customerId]).catch(() => [[]]);
+            if (!cRows.length || !openScope.isCustomerAllowed(cRows[0])) {
+                return res.status(403).json({ error: "Akses ditolak: pelanggan di luar hak akses Anda." });
+            }
+        }
         const result = await enableMikrotikSecretForCustomer(req.pool, customerId);
         if (!result.success) {
             return res.status(404).json({ error: result.error || "Pelanggan tidak ditemukan" });
@@ -3021,6 +3305,26 @@ app.put('/api/customers/:id', async (req, res) => {
                 'UPDATE tagihan_bulanan SET amount = ? WHERE customer_id = ? AND status = "BELUM BAYAR"',
                 [updatedBillAmount, req.params.id]
             ).catch(() => {});
+        }
+
+        // Auto-sync secret pelanggan ke RADIUS jika RADIUS aktif & autoSyncCustomer nyala
+        const effectiveSecret = String(pppoeSecret || username || '').trim();
+        const incomingPppoePass = String(req.body.pppoePassword || req.body.pppoe_password || req.body.password || '').trim();
+        if (effectiveSecret) {
+            try {
+                const radCfg = await radiusService.getRadiusConfig(req.pool);
+                if (radCfg.enabled && radCfg.autoSyncCustomer && (radCfg.mode === 'radius' || radCfg.mode === 'both')) {
+                    if (incomingPppoePass) {
+                        await radiusService.upsertRadiusSecret(req.pool, {
+                            name: effectiveSecret,
+                            password: incomingPppoePass,
+                            profile: packageName || 'default'
+                        });
+                    }
+                }
+            } catch (radErr) {
+                console.warn('[RADIUS] Gagal auto-sync saat update pelanggan:', radErr.message);
+            }
         }
 
         res.json({ message: "Pelanggan berhasil diupdate" });
@@ -3094,6 +3398,24 @@ app.post('/api/customers', async (req, res) => {
                 'UPDATE customers SET additional_cost_desc1 = ?, additional_cost_desc2 = ? WHERE id = ?',
                 [additionalCostDesc1 || '', additionalCostDesc2 || '', result.insertId]
             ).catch(()=>{});
+        }
+
+        // Auto-sync secret pelanggan baru ke RADIUS jika RADIUS aktif & password disediakan
+        const newCustSecret = String(pppoeSecret || username || '').trim();
+        const newCustPass = String(req.body.pppoePassword || req.body.pppoe_password || req.body.password || '').trim();
+        if (newCustSecret && newCustPass) {
+            try {
+                const radCfg = await radiusService.getRadiusConfig(req.pool);
+                if (radCfg.enabled && radCfg.autoSyncCustomer && (radCfg.mode === 'radius' || radCfg.mode === 'both')) {
+                    await radiusService.upsertRadiusSecret(req.pool, {
+                        name: newCustSecret,
+                        password: newCustPass,
+                        profile: packageName || 'default'
+                    });
+                }
+            } catch (radErr) {
+                console.warn('[RADIUS] Gagal auto-sync saat tambah pelanggan:', radErr.message);
+            }
         }
         
         // Handle additional costs
@@ -3428,6 +3750,11 @@ app.get('/api/settings', async (req, res) => {
         };
 
         for (const row of rows) {
+            // Jangan pernah membocorkan password DB RADIUS / CoA secret melalui GET /api/settings
+            if (row.setting_key === 'radius_db_password' || row.setting_key === 'radius_coa_secret') {
+                settings[`${row.setting_key}_set`] = row.setting_value ? 'true' : 'false';
+                continue;
+            }
             settings[row.setting_key] = row.setting_value;
         }
 
@@ -4845,8 +5172,18 @@ app.post('/api/stock_history', async (req, res) => {
 
 app.put('/api/admins/:id', async (req, res) => {
     try {
-        const { name, username, role, password, area_id } = req.body;
+        const callerRole = String(req.user?.role || '').toUpperCase();
+        if (callerRole !== 'SUPER_ADMIN' && callerRole !== 'ADMIN') {
+            return res.status(403).json({ error: "Akses ditolak: hanya Admin yang dapat mengubah akun." });
+        }
+        const { name, username, role, password, area_id, access_type, allowed_addresses } = req.body;
         const db_name = req.user ? req.user.db_name : 'app_db';
+        const targetRole = String(role || 'ADMIN').toUpperCase();
+        const normalizedAccessType = normalizeAccessType(targetRole, access_type);
+        const normalizedAddresses = normalizedAccessType === 'address'
+            ? normalizeAllowedAddressesForStorage(allowed_addresses)
+            : 'semua';
+
         // Check if username is already taken by someone else
         const [existing] = await masterPool.query('SELECT id FROM users WHERE username = ? AND id != ?', [username, req.params.id]);
         if (existing.length > 0) {
@@ -4854,22 +5191,40 @@ app.put('/api/admins/:id', async (req, res) => {
         }
         
         if (password) {
-            await masterPool.query('UPDATE users SET name = ?, username = ?, role = ?, password = ?, area_id = ? WHERE id = ? AND db_name = ?', [name, username, role || 'ADMIN', password, area_id || 'semua', req.params.id, db_name]);
+            await masterPool.query(
+                'UPDATE users SET name = ?, username = ?, role = ?, password = ?, area_id = ?, access_type = ?, allowed_addresses = ? WHERE id = ? AND db_name = ?',
+                [name, username, targetRole, password, area_id || 'semua', normalizedAccessType, normalizedAddresses, req.params.id, db_name]
+            );
         } else {
-            await masterPool.query('UPDATE users SET name = ?, username = ?, role = ?, area_id = ? WHERE id = ? AND db_name = ?', [name, username, role || 'ADMIN', area_id || 'semua', req.params.id, db_name]);
+            await masterPool.query(
+                'UPDATE users SET name = ?, username = ?, role = ?, area_id = ?, access_type = ?, allowed_addresses = ? WHERE id = ? AND db_name = ?',
+                [name, username, targetRole, area_id || 'semua', normalizedAccessType, normalizedAddresses, req.params.id, db_name]
+            );
         }
-        res.json({ message: "Admin diperbarui" });
+        res.json({
+            message: "Admin diperbarui",
+            access_type: normalizedAccessType,
+            allowed_addresses: normalizedAddresses
+        });
     } catch (error) {
         console.error("API Error:", error.message); res.status(500).json({ error: (error && error.message) ? error.message : "Terjadi kesalahan" });
     }
 });
 app.post('/api/admins', async (req, res) => {
     try {
-        const { name, username, role, password, area_id } = req.body;
+        const callerRole = String(req.user?.role || '').toUpperCase();
+        if (callerRole !== 'SUPER_ADMIN' && callerRole !== 'ADMIN') {
+            return res.status(403).json({ error: "Akses ditolak: hanya Admin yang dapat menambahkan akun." });
+        }
+        const { name, username, role, password, area_id, access_type, allowed_addresses } = req.body;
         const db_name = req.user ? req.user.db_name : 'app_db';
+        const targetRole = String(role || 'ADMIN').toUpperCase();
+        const normalizedAccessType = normalizeAccessType(targetRole, access_type);
+        const normalizedAddresses = normalizedAccessType === 'address'
+            ? normalizeAllowedAddressesForStorage(allowed_addresses)
+            : 'semua';
 
         if (isDemoTenant(req)) {
-            const targetRole = (role || 'ADMIN').toUpperCase();
             if (targetRole === 'ADMIN' || targetRole === 'SUPER_ADMIN') {
                 const [rows] = await masterPool.query("SELECT COUNT(*) as count FROM users WHERE db_name = ? AND role = 'ADMIN'", [db_name]);
                 if (rows[0] && rows[0].count >= 1) {
@@ -4889,10 +5244,15 @@ app.post('/api/admins', async (req, res) => {
         }
 
         const [result] = await masterPool.query(
-            'INSERT INTO users (name, username, role, password, db_name, area_id) VALUES (?, ?, ?, ?, ?, ?)',
-            [name, username, role || 'ADMIN', password || '', db_name, area_id || 'semua']
+            'INSERT INTO users (name, username, role, password, db_name, area_id, access_type, allowed_addresses) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [name, username, targetRole, password || '', db_name, area_id || 'semua', normalizedAccessType, normalizedAddresses]
         );
-        res.json({ message: "Admin ditambahkan", id: result.insertId.toString() });
+        res.json({
+            message: "Admin ditambahkan",
+            id: result.insertId.toString(),
+            access_type: normalizedAccessType,
+            allowed_addresses: normalizedAddresses
+        });
     } catch (error) {
         console.error("API Error:", error.message); res.status(500).json({ error: (error && error.message) ? error.message : "Terjadi kesalahan" });
     }
@@ -4900,8 +5260,42 @@ app.post('/api/admins', async (req, res) => {
 
 
 
+app.get('/api/mikrotik/pool-status', async (req, res) => {
+    const role = String(req.user?.role || '').toUpperCase();
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Akses ditolak' });
+    }
+    try {
+        const stats = mikrotikPool.getStats();
+        if (role === 'SUPER_ADMIN') {
+            return res.json(stats);
+        }
+        const [areaRows] = await req.pool.query('SELECT routerIp FROM areas WHERE routerIp IS NOT NULL AND routerIp != ""');
+        const allowedHostPorts = new Set(
+            (areaRows || []).map((row) => {
+                const raw = String(row.routerIp || '').trim();
+                const lastColon = raw.lastIndexOf(':');
+                if (lastColon > 0 && raw.indexOf(']') === -1) {
+                    const h = raw.slice(0, lastColon).trim();
+                    const p = parseInt(raw.slice(lastColon + 1).trim(), 10) || 8728;
+                    return `${h}:${p}`;
+                }
+                return `${raw}:8728`;
+            })
+        );
+        const scopedSessions = stats.sessions.filter((s) => allowedHostPorts.has(s.router));
+        res.json({
+            totalSessions: scopedSessions.length,
+            activeConnected: scopedSessions.filter((s) => s.connected).length,
+            sessions: scopedSessions
+        });
+    } catch (error) {
+        console.error('Error fetching pool status:', error.message);
+        res.status(500).json({ error: 'Gagal mengambil status pool MikroTik' });
+    }
+});
+
 app.get('/api/mikrotik/traffic/:id', async (req, res) => {
-    let client;
     try {
         const { id } = req.params;
         const interfaceName = req.query.interface;
@@ -4909,77 +5303,65 @@ app.get('/api/mikrotik/traffic/:id', async (req, res) => {
 
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
         if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
-
         const area = rows[0];
-        if (!area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) {
-            return res.status(400).json({ error: "Mikrotik credentials incomplete" });
-        }
 
-        const [host, port] = area.routerIp.split(':');
-        client = new RouterOSClient({
-            host: host,
-            user: area.mikrotikUser,
-            password: area.mikrotikPassword,
-            port: parseInt(port) || 8728,
-            timeout: 3000
-        });
-
-        const api = await connectMikrotik(client, 3000);
-        let traffic = [];
-        try {
-            // Find matched interface name (e.g. ether1, or dynamic <pppoe-username>)
-            let targetIfName = interfaceName;
+        const result = await runWithMikrotik(area, async (api) => {
+            let traffic = [];
             try {
-                const ifMenu = api.menu('/interface');
-                const allIfs = await ifMenu.get();
-                const matched = allIfs.find(i => 
-                    i.name === interfaceName || 
-                    i.name === `<pppoe-${interfaceName}>` ||
-                    (i.name && i.name.toLowerCase().includes(interfaceName.toLowerCase()))
-                );
-                if (matched) {
-                    targetIfName = matched.name;
-                }
-            } catch (_) {}
+                // Find matched interface name (e.g. ether1, or dynamic <pppoe-username>)
+                let targetIfName = interfaceName;
+                try {
+                    const ifMenu = api.menu('/interface');
+                    const allIfs = await ifMenu.get();
+                    const matched = allIfs.find(i => 
+                        i.name === interfaceName || 
+                        i.name === `<pppoe-${interfaceName}>` ||
+                        (i.name && i.name.toLowerCase().includes(interfaceName.toLowerCase()))
+                    );
+                    if (matched) {
+                        targetIfName = matched.name;
+                    }
+                } catch (_) {}
 
-            await new Promise((resolve) => {
-                let resolved = false;
-                const stream = api.menu('/interface')
-                    .where({ interface: targetIfName })
-                    .stream('monitor-traffic', (err, data, s) => {
-                        if (resolved) return;
-                        if (err) {
+                await new Promise((resolve) => {
+                    let resolved = false;
+                    const stream = api.menu('/interface')
+                        .where({ interface: targetIfName })
+                        .stream('monitor-traffic', (err, data, s) => {
+                            if (resolved) return;
+                            if (err) {
+                                resolved = true;
+                                if (s) s.stop();
+                                resolve();
+                            } else if (data) {
+                                traffic = Array.isArray(data) ? data : [data];
+                                resolved = true;
+                                if (s) s.stop();
+                                resolve();
+                            }
+                        });
+
+                    setTimeout(() => {
+                        if (!resolved) {
                             resolved = true;
-                            if (s) s.stop();
-                            resolve();
-                        } else if (data) {
-                            traffic = Array.isArray(data) ? data : [data];
-                            resolved = true;
-                            if (s) s.stop();
+                            if (stream) stream.stop();
                             resolve();
                         }
-                    });
+                    }, 3500);
+                });
+            } catch (err) {
+                // Ignore no such interface errors, user is offline
+                traffic = [{"rx-bits-per-second": 0, "tx-bits-per-second": 0}];
+            }
 
-                setTimeout(() => {
-                    if (!resolved) {
-                        resolved = true;
-                        if (stream) stream.stop();
-                        resolve();
-                    }
-                }, 3500);
-            });
-        } catch(err) {
-            // Ignore no such interface errors, user is offline
-            traffic = [{"rx-bits-per-second": 0, "tx-bits-per-second": 0}];
+            return traffic.length ? traffic : [{"rx-bits-per-second": 0, "tx-bits-per-second": 0}];
+        }, res, "Mikrotik traffic error", { commandTimeoutMs: 8000 });
+
+        if (result !== null) {
+            res.json(result);
         }
-        
-        res.json(traffic.length ? traffic : [{"rx-bits-per-second": 0, "tx-bits-per-second": 0}]);
     } catch (error) {
         handleMikrotikError(error, res, "Mikrotik traffic error");
-    } finally {
-        if (client) {
-            try { client.close(); } catch (_) {}
-        }
     }
 });
 
@@ -5122,15 +5504,201 @@ app.get('/api/mikrotik/logs/:id', async (req, res) => {
     }
 });
 
+// ================= RADIUS SERVER MANAGEMENT ENDPOINTS =================
+app.get('/api/radius/config', async (req, res) => {
+    try {
+        const config = await radiusService.getRadiusConfig(req.pool, { includeSecrets: false });
+        res.json(config);
+    } catch (error) {
+        console.error('[RADIUS] GET /api/radius/config error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal memuat konfigurasi RADIUS' });
+    }
+});
+
+app.post('/api/radius/config', async (req, res) => {
+    try {
+        const saved = await radiusService.saveRadiusConfig(req.pool, req.body || {});
+        res.json({
+            success: true,
+            message: 'Konfigurasi RADIUS berhasil disimpan',
+            config: saved
+        });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/config error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal menyimpan konfigurasi RADIUS' });
+    }
+});
+
+app.post('/api/radius/test', async (req, res) => {
+    try {
+        const override = (req.body && Object.keys(req.body).length > 0) ? req.body : null;
+        const result = await radiusService.testRadiusConnection(req.pool, override);
+        if (result.connected) {
+            res.json(result);
+        } else {
+            res.status(400).json(result);
+        }
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/test error:', error.message);
+        res.status(500).json({ connected: false, error: error.message });
+    }
+});
+
+app.get('/api/radius/profiles', async (req, res) => {
+    try {
+        const profiles = await radiusService.listRadiusProfiles(req.pool);
+        res.json(profiles);
+    } catch (error) {
+        console.error('[RADIUS] GET /api/radius/profiles error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal memuat profil RADIUS' });
+    }
+});
+
+app.get('/api/radius/secrets', async (req, res) => {
+    try {
+        const secrets = await radiusService.listRadiusSecrets(req.pool);
+        res.json(secrets);
+    } catch (error) {
+        console.error('[RADIUS] GET /api/radius/secrets error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal memuat data secret RADIUS' });
+    }
+});
+
+app.post('/api/radius/secrets', async (req, res) => {
+    try {
+        const { name, password, profile, rateLimit, staticIp } = req.body || {};
+        if (!name || !password) {
+            return res.status(400).json({ error: 'Username dan password secret wajib diisi' });
+        }
+        await radiusService.upsertRadiusSecret(req.pool, {
+            name,
+            password,
+            profile: profile || 'default',
+            rateLimit: rateLimit || '',
+            staticIp: staticIp || ''
+        });
+        res.json({ success: true, message: `Secret '${name}' berhasil disimpan di RADIUS` });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/secrets error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal menyimpan secret RADIUS' });
+    }
+});
+
+app.post('/api/radius/secrets/disable', async (req, res) => {
+    try {
+        const { name } = req.body || {};
+        if (!name) return res.status(400).json({ error: 'Username secret wajib diisi' });
+        const result = await radiusService.disableRadiusSecret(req.pool, name);
+        if (!result.found) return res.status(404).json({ error: `Secret '${name}' tidak ditemukan di RADIUS` });
+        res.json({
+            success: true,
+            coaAck: result.coaAck,
+            message: result.coaAck
+                ? `Secret '${name}' berhasil dinonaktifkan di RADIUS & sesi diputus (CoA ACK)`
+                : `Secret '${name}' berhasil dinonaktifkan di RADIUS`
+        });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/secrets/disable error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal menonaktifkan secret RADIUS' });
+    }
+});
+
+app.post('/api/radius/secrets/enable', async (req, res) => {
+    try {
+        const { name } = req.body || {};
+        if (!name) return res.status(400).json({ error: 'Username secret wajib diisi' });
+        const result = await radiusService.enableRadiusSecret(req.pool, name);
+        if (!result.found) return res.status(404).json({ error: `Secret '${name}' tidak ditemukan di RADIUS` });
+        res.json({ success: true, message: `Secret '${name}' berhasil diaktifkan kembali di RADIUS` });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/secrets/enable error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal mengaktifkan secret RADIUS' });
+    }
+});
+
+app.post('/api/radius/secrets/delete', async (req, res) => {
+    try {
+        const { name } = req.body || {};
+        if (!name) return res.status(400).json({ error: 'Username secret wajib diisi' });
+        const result = await radiusService.deleteRadiusSecret(req.pool, name);
+        if (!result.deleted) return res.status(404).json({ error: `Secret '${name}' tidak ditemukan di RADIUS` });
+        res.json({ success: true, message: `Secret '${name}' berhasil dihapus dari RADIUS` });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/secrets/delete error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal menghapus secret RADIUS' });
+    }
+});
+
+app.post('/api/radius/secrets/disconnect', async (req, res) => {
+    try {
+        const { name } = req.body || {};
+        if (!name) return res.status(400).json({ error: 'Username secret wajib diisi' });
+        const result = await radiusService.disconnectRadiusSecret(req.pool, name);
+        res.json({
+            success: true,
+            coaAck: result.coaAck,
+            message: result.coaAck
+                ? `Sesi '${name}' berhasil diputus via RADIUS CoA Disconnect`
+                : `Permintaan CoA Disconnect dikirim untuk '${name}' (pastikan Incoming CoA aktif di NAS/MikroTik)`
+        });
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/secrets/disconnect error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal memutus sesi RADIUS' });
+    }
+});
+
+app.post('/api/radius/sync-customers', async (req, res) => {
+    try {
+        const { defaultPassword, overwriteExisting } = req.body || {};
+        const result = await radiusService.syncCustomersToRadius(req.pool, {
+            defaultPassword: defaultPassword || '123456',
+            overwriteExisting: Boolean(overwriteExisting)
+        });
+        res.json(result);
+    } catch (error) {
+        console.error('[RADIUS] POST /api/radius/sync-customers error:', error.message);
+        res.status(500).json({ error: error.message || 'Gagal sinkronisasi pelanggan ke RADIUS' });
+    }
+});
+
+function isDirectRadiusParam(id) {
+    return String(id || '').trim().toUpperCase() === 'RADIUS';
+}
+
 app.post('/api/mikrotik/secrets/:id', async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, password, profile } = req.body;
-        
+        const { name, password, profile, rateLimit, staticIp } = req.body;
+        if (!name || !password) return res.status(400).json({ error: "Username dan password wajib diisi" });
+
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        if (useRadius) {
+            await radiusService.upsertRadiusSecret(req.pool, {
+                name,
+                password,
+                profile: profile || 'default',
+                rateLimit: rateLimit || '',
+                staticIp: staticIp || ''
+            });
+            if (!useMikrotik) {
+                return res.json({ message: "Secret berhasil ditambahkan ke RADIUS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (useRadius) return res.json({ message: "Secret berhasil ditambahkan ke RADIUS" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && useRadius) {
+            return res.json({ message: "Secret berhasil ditambahkan ke RADIUS" });
+        }
+
         const success = await runWithMikrotik(area, async (api) => {
             const secretMenu = api.menu('/ppp/secret');
             await secretMenu.add({
@@ -5140,43 +5708,70 @@ app.post('/api/mikrotik/secrets/:id', async (req, res) => {
                 service: 'pppoe'
             });
             return true;
-        }, res, "Error adding Mikrotik secret");
-        
+        }, useRadius ? null : res, "Error adding Mikrotik secret").catch((err) => {
+            if (useRadius) {
+                console.warn('[HYBRID] Secret tersimpan di RADIUS, Mikrotik gagal:', err.message);
+                return false;
+            }
+            throw err;
+        });
+
         if (success) {
-            res.json({ message: "Secret berhasil ditambahkan" });
+            res.json({ message: useRadius ? "Secret berhasil ditambahkan ke RADIUS & Mikrotik" : "Secret berhasil ditambahkan" });
+        } else if (useRadius) {
+            res.json({ message: "Secret berhasil ditambahkan ke RADIUS (Mikrotik tidak terjangkau)" });
         }
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: "Terjadi kesalahan server" });
+        res.status(500).json({ error: error.message || "Terjadi kesalahan server" });
     }
 });
 
 app.delete('/api/mikrotik/secrets/:id/:secretName', async (req, res) => {
     try {
         const { id, secretName } = req.params;
-        
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        let radiusDeleted = false;
+        if (useRadius) {
+            const rDel = await radiusService.deleteRadiusSecret(req.pool, secretName);
+            radiusDeleted = Boolean(rDel.deleted);
+            if (!useMikrotik) {
+                if (!radiusDeleted) return res.status(404).json({ error: "Secret tidak ditemukan di RADIUS" });
+                return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (radiusDeleted) return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && radiusDeleted) {
+            return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const secretMenu = api.menu('/ppp/secret');
             const secrets = await secretMenu.where('name', secretName).get();
             if (secrets.length === 0) {
                 return { status: 404, error: "Secret not found" };
             }
-            
             const secretId = secrets[0]['.id'] || secrets[0]['id'];
             await secretMenu.remove(secretId);
             return { success: true };
-        }, res, "Error deleting Mikrotik secret");
-        
-        if (result) {
-            if (result.error) {
-                res.status(result.status).json({ error: result.error });
-            } else {
-                res.json({ message: "Secret deleted successfully" });
-            }
+        }, radiusDeleted ? null : res, "Error deleting Mikrotik secret").catch(() => null);
+
+        if (result && !result.error) {
+            res.json({ message: radiusDeleted ? "Secret dihapus dari RADIUS & Mikrotik" : "Secret deleted successfully" });
+        } else if (radiusDeleted) {
+            res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+        } else if (result && result.error) {
+            res.status(result.status).json({ error: result.error });
         }
     } catch (error) {
         console.error(error);
@@ -5189,33 +5784,52 @@ app.post('/api/mikrotik/secrets/:id/delete', async (req, res) => {
         const { id } = req.params;
         const { name } = req.body;
         if (!name) return res.status(400).json({ error: "Name is required" });
-        
+
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        let radiusDeleted = false;
+        if (useRadius) {
+            const rDel = await radiusService.deleteRadiusSecret(req.pool, name);
+            radiusDeleted = Boolean(rDel.deleted);
+            if (!useMikrotik) {
+                if (!radiusDeleted) return res.status(404).json({ error: "Secret tidak ditemukan di RADIUS" });
+                return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (radiusDeleted) return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && radiusDeleted) {
+            return res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const secretMenu = api.menu('/ppp/secret');
             const secrets = await secretMenu.where('name', name).get();
             if (secrets.length === 0) {
                 return { status: 404, error: "Secret not found" };
             }
-            
             const secretId = secrets[0]['.id'] || secrets[0]['id'];
             if (!secretId) {
                 return { status: 400, error: "Gagal menemukan ID untuk secret ini di RouterOS" };
             }
-            
             await secretMenu.remove(secretId);
             return { success: true };
-        }, res, "Error deleting Mikrotik secret via POST");
-        
-        if (result) {
-            if (result.error) {
-                res.status(result.status).json({ error: result.error });
-            } else {
-                res.json({ message: "Secret deleted successfully" });
-            }
+        }, radiusDeleted ? null : res, "Error deleting Mikrotik secret via POST").catch(() => null);
+
+        if (result && !result.error) {
+            res.json({ message: radiusDeleted ? "Secret dihapus dari RADIUS & Mikrotik" : "Secret deleted successfully" });
+        } else if (radiusDeleted) {
+            res.json({ message: "Secret berhasil dihapus dari RADIUS" });
+        } else if (result && result.error) {
+            res.status(result.status).json({ error: result.error });
         }
     } catch (error) {
         console.error(error);
@@ -5228,22 +5842,42 @@ app.post('/api/mikrotik/secrets/:id/disable', async (req, res) => {
         const { id } = req.params;
         const { name } = req.body;
         if (!name) return res.status(400).json({ error: "Name is required" });
-        
+
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        let radiusDisabled = false;
+        if (useRadius) {
+            const rDis = await radiusService.disableRadiusSecret(req.pool, name);
+            radiusDisabled = Boolean(rDis.found);
+            if (!useMikrotik) {
+                if (!radiusDisabled) return res.status(404).json({ error: "Secret tidak ditemukan di RADIUS" });
+                return res.json({ message: rDis.coaAck ? "Secret dinonaktifkan di RADIUS & sesi diputus (CoA)" : "Secret dinonaktifkan di RADIUS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (radiusDisabled) return res.json({ message: "Secret dinonaktifkan di RADIUS" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && radiusDisabled) {
+            return res.json({ message: "Secret dinonaktifkan di RADIUS" });
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const secretMenu = api.menu('/ppp/secret');
             const secrets = await secretMenu.where('name', name).get();
-            if (secrets.length === 0) {
+            if (secrets.length > 0) {
+                const secretId = secrets[0]['.id'] || secrets[0]['id'];
+                await secretMenu.set({ disabled: 'yes' }, secretId);
+            } else if (!radiusDisabled) {
                 return { status: 404, error: "Secret not found" };
             }
-            
-            const secretId = secrets[0]['.id'] || secrets[0]['id'];
-            await secretMenu.set({ disabled: 'yes' }, secretId);
-            
-            // Also remove active connection
+
             try {
                 const activeMenu = api.menu('/ppp/active');
                 const actives = await activeMenu.where('name', name).get();
@@ -5253,16 +5887,15 @@ app.post('/api/mikrotik/secrets/:id/disable', async (req, res) => {
             } catch (activeErr) {
                 console.error("Error kicking active connection on disable:", activeErr.message);
             }
-            
             return { success: true };
-        }, res, "Error disabling Mikrotik secret");
-        
-        if (result) {
-            if (result.error) {
-                res.status(result.status).json({ error: result.error });
-            } else {
-                res.json({ message: "Secret disabled successfully" });
-            }
+        }, radiusDisabled ? null : res, "Error disabling Mikrotik secret").catch(() => null);
+
+        if (result && !result.error) {
+            res.json({ message: radiusDisabled ? "Secret dinonaktifkan di RADIUS & Mikrotik" : "Secret disabled successfully" });
+        } else if (radiusDisabled) {
+            res.json({ message: "Secret berhasil dinonaktifkan di RADIUS" });
+        } else if (result && result.error) {
+            res.status(result.status).json({ error: result.error });
         }
     } catch (error) {
         console.error(error);
@@ -5275,30 +5908,49 @@ app.post('/api/mikrotik/secrets/:id/enable', async (req, res) => {
         const { id } = req.params;
         const { name } = req.body;
         if (!name) return res.status(400).json({ error: "Name is required" });
-        
+
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        let radiusEnabled = false;
+        if (useRadius) {
+            const rEn = await radiusService.enableRadiusSecret(req.pool, name);
+            radiusEnabled = Boolean(rEn.found);
+            if (!useMikrotik) {
+                if (!radiusEnabled) return res.status(404).json({ error: "Secret tidak ditemukan di RADIUS" });
+                return res.json({ message: "Secret berhasil diaktifkan di RADIUS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (radiusEnabled) return res.json({ message: "Secret berhasil diaktifkan di RADIUS" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && radiusEnabled) {
+            return res.json({ message: "Secret berhasil diaktifkan di RADIUS" });
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const secretMenu = api.menu('/ppp/secret');
             const secrets = await secretMenu.where('name', name).get();
             if (secrets.length === 0) {
                 return { status: 404, error: "Secret not found" };
             }
-            
             const secretId = secrets[0]['.id'] || secrets[0]['id'];
             await secretMenu.set({ disabled: 'no' }, secretId);
-            
             return { success: true };
-        }, res, "Error enabling Mikrotik secret");
-        
-        if (result) {
-            if (result.error) {
-                res.status(result.status).json({ error: result.error });
-            } else {
-                res.json({ message: "Secret enabled successfully" });
-            }
+        }, radiusEnabled ? null : res, "Error enabling Mikrotik secret").catch(() => null);
+
+        if (result && !result.error) {
+            res.json({ message: radiusEnabled ? "Secret diaktifkan di RADIUS & Mikrotik" : "Secret enabled successfully" });
+        } else if (radiusEnabled) {
+            res.json({ message: "Secret berhasil diaktifkan di RADIUS" });
+        } else if (result && result.error) {
+            res.status(result.status).json({ error: result.error });
         }
     } catch (error) {
         console.error(error);
@@ -5311,28 +5963,47 @@ app.post('/api/mikrotik/secrets/:id/remove-active', async (req, res) => {
         const { id } = req.params;
         const { name } = req.body;
         if (!name) return res.status(400).json({ error: "Name is required" });
-        
+
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        let coaDone = false;
+        if (useRadius) {
+            const rDisc = await radiusService.disconnectRadiusSecret(req.pool, name).catch(() => ({ coaAck: false }));
+            coaDone = Boolean(rDisc.coaAck);
+            if (!useMikrotik) {
+                return res.json({ message: coaDone ? "Sesi aktif diputus via RADIUS CoA" : "Perintah CoA Disconnect telah dikirim ke NAS" });
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (useRadius) return res.json({ message: "Perintah CoA Disconnect dikirim" });
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && useRadius) {
+            return res.json({ message: "Perintah CoA Disconnect dikirim" });
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const activeMenu = api.menu('/ppp/active');
             const actives = await activeMenu.where('name', name).get();
             if (actives.length === 0) {
                 return { status: 404, error: "Active connection not found" };
             }
-            
             await activeMenu.remove(actives[0]['.id']);
             return { success: true };
-        }, res, "Error kicking active connection");
-        
-        if (result) {
-            if (result.error) {
-                res.status(result.status).json({ error: result.error });
-            } else {
-                res.json({ message: "Active connection kicked successfully" });
-            }
+        }, coaDone ? null : res, "Error kicking active connection").catch(() => null);
+
+        if (result && !result.error) {
+            res.json({ message: "Active connection kicked successfully" });
+        } else if (coaDone) {
+            res.json({ message: "Sesi aktif berhasil diputus via RADIUS CoA" });
+        } else if (result && result.error) {
+            res.status(result.status).json({ error: result.error });
         }
     } catch (error) {
         console.error(error);
@@ -5343,10 +6014,32 @@ app.post('/api/mikrotik/secrets/:id/remove-active', async (req, res) => {
 app.get('/api/mikrotik/profiles/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
+
+        const mergedMap = new Map();
+        if (useRadius) {
+            const radProfiles = await radiusService.listRadiusProfiles(req.pool).catch(() => []);
+            for (const p of radProfiles) {
+                if (p.name) mergedMap.set(p.name.toLowerCase(), p);
+            }
+            if (!useMikrotik) {
+                return res.json(Array.from(mergedMap.values()));
+            }
+        }
+
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
+        if (rows.length === 0) {
+            if (mergedMap.size > 0) return res.json(Array.from(mergedMap.values()));
+            return res.status(404).json({ error: "Area not found" });
+        }
         const area = rows[0];
-        
+        if (!area.routerIp && mergedMap.size > 0) {
+            return res.json(Array.from(mergedMap.values()));
+        }
+
         const result = await runWithMikrotik(area, async (api) => {
             const pppProfileMenu = api.menu('/ppp/profile');
             const allProfiles = await pppProfileMenu.get();
@@ -5354,10 +6047,17 @@ app.get('/api/mikrotik/profiles/:id', async (req, res) => {
                 id: p['.id'] || p.name || Math.random().toString(36).substring(7),
                 name: p.name
             }));
-        }, res, "Error fetching Mikrotik profiles");
-        
-        if (result) {
-            res.json(result);
+        }, useRadius ? null : res, "Error fetching Mikrotik profiles").catch(() => null);
+
+        if (Array.isArray(result)) {
+            for (const p of result) {
+                if (p.name && !mergedMap.has(p.name.toLowerCase())) {
+                    mergedMap.set(p.name.toLowerCase(), p);
+                }
+            }
+            return res.json(Array.from(mergedMap.values()));
+        } else if (useRadius) {
+            return res.json(Array.from(mergedMap.values()));
         }
     } catch (error) {
         console.error(error);
@@ -5368,36 +6068,108 @@ app.get('/api/mikrotik/profiles/:id', async (req, res) => {
 app.get('/api/mikrotik/secrets/:id', async (req, res) => {
     try {
         const { id } = req.params;
-        const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
-        if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
-        const area = rows[0];
+        const radCfg = await radiusService.getRadiusConfig(req.pool).catch(() => ({ enabled: false, mode: 'mikrotik' }));
+        const directRadius = isDirectRadiusParam(id);
+        const useRadius = directRadius || (radCfg.enabled && (radCfg.mode === 'radius' || radCfg.mode === 'both'));
+        const useMikrotik = !directRadius && (!radCfg.enabled || radCfg.mode === 'mikrotik' || radCfg.mode === 'both');
 
-        const result = await runWithMikrotik(area, async (api) => {
+        let radiusSecrets = [];
+        if (useRadius) {
+            try {
+                radiusSecrets = await radiusService.listRadiusSecrets(req.pool);
+            } catch (radErr) {
+                console.error('[RADIUS] Error listing secrets:', radErr.message);
+                if (!useMikrotik) {
+                    return res.status(500).json({ error: `Gagal memuat secret RADIUS: ${radErr.message}` });
+                }
+            }
+            if (!useMikrotik) {
+                return res.json(radiusSecrets);
+            }
+        }
+
+        const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
+        if (rows.length === 0) {
+            if (useRadius) return res.json(radiusSecrets);
+            return res.status(404).json({ error: "Area not found" });
+        }
+        const area = rows[0];
+        if ((!area.routerIp || !area.mikrotikUser) && useRadius) {
+            return res.json(radiusSecrets);
+        }
+
+        const mikrotikSecrets = await runWithMikrotik(area, async (api) => {
             const pppSecretMenu = api.menu('/ppp/secret');
             const allSecrets = await pppSecretMenu.get();
             
             const pppoeActiveMenu = api.menu('/ppp/active');
             const activePppoe = await pppoeActiveMenu.get();
             
-            const activeNames = activePppoe.map(p => p.name);
+            const activeMap = new Map();
+            for (const p of activePppoe) {
+                if (p.name) activeMap.set(String(p.name).trim(), p);
+            }
             
-            return allSecrets.map(s => {
-                const isActive = activeNames.includes(s.name);
-                const activeDetail = isActive ? activePppoe.find(p => p.name === s.name) : null;
-                return {
-                    id: s['.id'] || s.name || Math.random().toString(36).substring(7),
-                    name: s.name,
-                    profile: s.profile,
-                    status: isActive ? "Online" : ((s.disabled === 'true' || s.disabled === true) ? "Disabled" : "Offline"),
-                    ipAddress: activeDetail ? activeDetail.address : "",
-                    uptime: activeDetail ? activeDetail.uptime : ""
-                };
-            });
-        }, res, "Mikrotik error");
+            return {
+                activeMap,
+                secrets: allSecrets.map(s => {
+                    const activeDetail = activeMap.get(String(s.name || '').trim()) || null;
+                    const isActive = Boolean(activeDetail);
+                    return {
+                        id: s['.id'] || s.name || Math.random().toString(36).substring(7),
+                        name: s.name,
+                        profile: s.profile,
+                        status: isActive ? "Online" : ((s.disabled === 'true' || s.disabled === true) ? "Disabled" : "Offline"),
+                        ipAddress: activeDetail ? activeDetail.address : "",
+                        uptime: activeDetail ? activeDetail.uptime : "",
+                        source: "MIKROTIK"
+                    };
+                })
+            };
+        }, useRadius ? null : res, "Mikrotik error").catch((err) => {
+            if (useRadius) {
+                console.warn('[HYBRID] Fallback ke secret RADIUS karena Mikrotik tidak terjangkau:', err.message);
+                return null;
+            }
+            throw err;
+        });
 
-        if (result) {
-            res.json(result);
+        if (!mikrotikSecrets) {
+            if (useRadius) return res.json(radiusSecrets);
+            return;
         }
+
+        if (!useRadius) {
+            return res.json(mikrotikSecrets.secrets);
+        }
+
+        // Mode Hybrid ('both'): gabungkan secret RADIUS + Mikrotik, perkaya status online dari Mikrotik /ppp/active
+        const merged = new Map();
+        for (const rs of radiusSecrets) {
+            const activeMkt = mikrotikSecrets.activeMap.get(String(rs.name || '').trim());
+            merged.set(String(rs.name || '').toLowerCase(), {
+                ...rs,
+                status: rs.status === 'Disabled' ? 'Disabled' : (activeMkt ? 'Online' : rs.status),
+                ipAddress: activeMkt?.address || rs.ipAddress || '',
+                uptime: activeMkt?.uptime || rs.uptime || ''
+            });
+        }
+        for (const ms of mikrotikSecrets.secrets) {
+            const key = String(ms.name || '').toLowerCase();
+            if (merged.has(key)) {
+                const existing = merged.get(key);
+                existing.source = 'RADIUS+MIKROTIK';
+                if (ms.status === 'Online' && existing.status !== 'Disabled') {
+                    existing.status = 'Online';
+                    existing.ipAddress = ms.ipAddress || existing.ipAddress;
+                    existing.uptime = ms.uptime || existing.uptime;
+                }
+            } else {
+                merged.set(key, ms);
+            }
+        }
+
+        return res.json(Array.from(merged.values()));
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Terjadi kesalahan server" });
@@ -5464,7 +6236,6 @@ app.get('/api/mikrotik/queues/:id', async (req, res) => {
 });
 
 app.get('/api/mikrotik/queue-traffic/:id', async (req, res) => {
-    let client;
     try {
         const { id } = req.params;
         const queueName = req.query.name || '';
@@ -5472,59 +6243,45 @@ app.get('/api/mikrotik/queue-traffic/:id', async (req, res) => {
 
         const [rows] = await req.pool.query('SELECT * FROM areas WHERE id = ?', [id]);
         if (rows.length === 0) return res.status(404).json({ error: "Area not found" });
-
         const area = rows[0];
-        if (!area.routerIp || !area.mikrotikUser || !area.mikrotikPassword) {
-            return res.status(400).json({ error: "Mikrotik credentials incomplete" });
+
+        const result = await runWithMikrotik(area, async (api) => {
+            let traffic = [{ "rx-bits-per-second": 0, "tx-bits-per-second": 0, "upload": 0, "download": 0 }];
+            try {
+                const queueSimpleMenu = api.menu('/queue/simple');
+                let matchedQueue = null;
+
+                if (queueName) {
+                    const qList = await queueSimpleMenu.where('name', queueName).get();
+                    if (qList && qList.length > 0) matchedQueue = qList[0];
+                }
+                if (!matchedQueue && queueTarget) {
+                    const qList = await queueSimpleMenu.get();
+                    matchedQueue = qList.find(q => (q.target || q['target-addresses'] || '').includes(queueTarget));
+                }
+
+                if (matchedQueue && matchedQueue.rate) {
+                    // Rate format in Mikrotik simple queue: "upload/download" (bytes per sec or bps)
+                    const rateParts = (matchedQueue.rate || '').split('/');
+                    const upRate = parseInt(rateParts[0]) || 0;
+                    const downRate = parseInt(rateParts[1]) || 0;
+
+                    traffic = [{
+                        "rx-bits-per-second": downRate,
+                        "tx-bits-per-second": upRate,
+                        "download": downRate,
+                        "upload": upRate
+                    }];
+                }
+            } catch (_) {}
+            return traffic;
+        }, res, "Mikrotik queue traffic error");
+
+        if (result !== null) {
+            res.json(result);
         }
-
-        const [host, port] = area.routerIp.split(':');
-        client = new RouterOSClient({
-            host: host,
-            user: area.mikrotikUser,
-            password: area.mikrotikPassword,
-            port: parseInt(port) || 8728,
-            timeout: 3000
-        });
-
-        const api = await connectMikrotik(client, 3000);
-        let traffic = [{ "rx-bits-per-second": 0, "tx-bits-per-second": 0, "upload": 0, "download": 0 }];
-
-        try {
-            const queueSimpleMenu = api.menu('/queue/simple');
-            let matchedQueue = null;
-
-            if (queueName) {
-                const qList = await queueSimpleMenu.where('name', queueName).get();
-                if (qList && qList.length > 0) matchedQueue = qList[0];
-            }
-            if (!matchedQueue && queueTarget) {
-                const qList = await queueSimpleMenu.get();
-                matchedQueue = qList.find(q => (q.target || q['target-addresses'] || '').includes(queueTarget));
-            }
-
-            if (matchedQueue && matchedQueue.rate) {
-                // Rate format in Mikrotik simple queue: "upload/download" (bytes per sec or bps)
-                const rateParts = (matchedQueue.rate || '').split('/');
-                const upRate = parseInt(rateParts[0]) || 0;
-                const downRate = parseInt(rateParts[1]) || 0;
-
-                traffic = [{
-                    "rx-bits-per-second": downRate,
-                    "tx-bits-per-second": upRate,
-                    "download": downRate,
-                    "upload": upRate
-                }];
-            }
-        } catch (_) {}
-
-        res.json(traffic);
     } catch (error) {
         handleMikrotikError(error, res, "Mikrotik queue traffic error");
-    } finally {
-        if (client) {
-            try { client.close(); } catch (_) {}
-        }
     }
 });
 
@@ -5670,100 +6427,91 @@ wss.on('connection', async (ws, request) => {
             return;
         }
 
-        const [host, port] = area.routerIp.split(':');
-        const client = new RouterOSClient({
-            host: host,
-            user: area.mikrotikUser,
-            password: area.mikrotikPassword,
-            port: parseInt(port) || 8728,
-            timeout: 3000
-        });
-
-        let api;
-        let stream;
+        let releaseStream = null;
         let isClosed = false;
 
         ws.on('close', () => {
             isClosed = true;
-            if (stream) {
-                try { stream.stop(); } catch(e) {}
-            }
-            if (client) {
-                try { client.close(); } catch(e) {}
+            if (releaseStream) {
+                try { releaseStream(); } catch (_) {}
+                releaseStream = null;
             }
         });
 
         try {
-            api = await connectMikrotik(client, 3000);
-        } catch (err) {
-            console.error("WS Mikrotik connection error:", err.message);
-            const isOffline = (
-                err.code === 'ECONNRESET' ||
-                err.errno === -104 ||
-                err.errno === 'ECONNRESET' ||
-                (err.message && (
-                    err.message.includes('ECONNRESET') ||
-                    err.message.includes('-104') ||
-                    err.message.includes('timed out') ||
-                    err.message.includes('Timeout') ||
-                    err.message.includes('ETIMEDOUT')
-                ))
-            );
-            ws.send(JSON.stringify({ 
-                error: isOffline ? "MIKROTIK_OFFLINE" : "Failed to connect to Mikrotik: " + err.message 
-            }));
-            try { client.close(); } catch(_) {}
-            ws.close();
-            return;
-        }
+            const streamHandle = await mikrotikPool.openStream(
+                area,
+                (api) => api.menu('/interface')
+                    .where({ interface: interfaceName })
+                    .stream('monitor-traffic', (err, data, s) => {
+                        if (isClosed) {
+                            if (s) s.stop();
+                            return;
+                        }
+                        if (err) {
+                            try { ws.send(JSON.stringify({ error: err.message })); } catch (_) {}
+                            return;
+                        }
+                        if (data) {
+                            const pkts = Array.isArray(data) ? data : [data];
+                            if (pkts.length > 0) {
+                                const response = pkts[0];
+                                const rxBits = response['rx-bits-per-second'] !== undefined ? String(response['rx-bits-per-second']) : "0";
+                                const txBits = response['tx-bits-per-second'] !== undefined ? String(response['tx-bits-per-second']) : "0";
+                                
+                                const rxNum = parseFloat(rxBits) || 0;
+                                const txNum = parseFloat(txBits) || 0;
+                                const rxString = rxNum >= 1000000 
+                                    ? (rxNum / 1000000).toFixed(1) + " Mbps" 
+                                    : (rxNum / 1000).toFixed(1) + " Kbps";
+                                const txString = txNum >= 1000000 
+                                    ? (txNum / 1000000).toFixed(1) + " Mbps" 
+                                    : (txNum / 1000).toFixed(1) + " Kbps";
 
-        if (isClosed) {
-            try { client.close(); } catch (_) {}
-            return;
-        }
-
-        stream = api.menu('/interface')
-            .where({ interface: interfaceName })
-            .stream('monitor-traffic', (err, data, s) => {
-                if (isClosed) {
-                    if (s) s.stop();
-                    return;
-                }
-                if (err) {
-                    ws.send(JSON.stringify({ error: err.message }));
-                    return;
-                }
-                if (data) {
-                    const pkts = Array.isArray(data) ? data : [data];
-                    if (pkts.length > 0) {
-                        const response = pkts[0];
-                        const rxBits = response['rx-bits-per-second'] !== undefined ? String(response['rx-bits-per-second']) : "0";
-                        const txBits = response['tx-bits-per-second'] !== undefined ? String(response['tx-bits-per-second']) : "0";
-                        
-                        const rxNum = parseFloat(rxBits) || 0;
-                        const txNum = parseFloat(txBits) || 0;
-                        const rxString = rxNum >= 1000000 
-                            ? (rxNum / 1000000).toFixed(1) + " Mbps" 
-                            : (rxNum / 1000).toFixed(1) + " Kbps";
-                        const txString = txNum >= 1000000 
-                            ? (txNum / 1000000).toFixed(1) + " Mbps" 
-                            : (txNum / 1000).toFixed(1) + " Kbps";
-
-                        try {
-                            ws.send(JSON.stringify({
-                                "rx-bits-per-second": rxBits,
-                                "tx-bits-per-second": txBits,
-                                "rx": parseInt(rxBits) || 0,
-                                "tx": parseInt(txBits) || 0,
-                                "rx_string": rxString,
-                                "tx_string": txString
-                            }));
-                        } catch (sendErr) {
-                            console.error("WS Send error:", sendErr.message);
+                                try {
+                                    ws.send(JSON.stringify({
+                                        "rx-bits-per-second": rxBits,
+                                        "tx-bits-per-second": txBits,
+                                        "rx": parseInt(rxBits) || 0,
+                                        "tx": parseInt(txBits) || 0,
+                                        "rx_string": rxString,
+                                        "tx_string": txString
+                                    }));
+                                } catch (sendErr) {
+                                    console.error("WS Send error:", sendErr.message);
+                                }
+                            }
+                        }
+                    }),
+                {
+                    connectTimeoutMs: 3500,
+                    onDisconnect: () => {
+                        if (!isClosed) {
+                            isClosed = true;
+                            try { ws.send(JSON.stringify({ error: "MIKROTIK_OFFLINE" })); } catch (_) {}
+                            try { ws.close(); } catch (_) {}
                         }
                     }
                 }
-            });
+            );
+
+            releaseStream = streamHandle.release;
+            if (isClosed) {
+                try { releaseStream(); } catch (_) {}
+                releaseStream = null;
+                return;
+            }
+        } catch (err) {
+            console.error("WS Mikrotik connection error:", err.message);
+            const isOffline = mikrotikPool.isConnectionError(err);
+            try {
+                ws.send(JSON.stringify({ 
+                    error: isOffline ? "MIKROTIK_OFFLINE" : "Failed to connect to Mikrotik: " + err.message 
+                }));
+            } catch (_) {}
+            try { ws.close(); } catch (_) {}
+            return;
+        }
     } catch (wsErr) {
         console.error("WS general error:", wsErr.message);
         try { ws.send(JSON.stringify({ error: wsErr.message })); } catch (err) {}
@@ -5785,3 +6533,36 @@ server.on('upgrade', (request, socket, head) => {
         socket.destroy();
     }
 });
+
+// Clean Shutdown: hanya menutup koneksi persisten MikroTik saat server benar-benar berhenti
+let isServerShuttingDown = false;
+async function gracefulShutdown(signal) {
+    if (isServerShuttingDown) return;
+    isServerShuttingDown = true;
+    console.log(`[Server] Menerima sinyal ${signal}, menjalankan clean shutdown...`);
+
+    try {
+        await mikrotikPool.closeAll();
+    } catch (err) {
+        console.error('[Server] Error menutup MikroTik pool:', err.message);
+    }
+
+    try {
+        wss.clients.forEach((client) => {
+            try { client.close(); } catch (_) {}
+        });
+        wss.close();
+    } catch (_) {}
+
+    server.close(() => {
+        console.log('[Server] HTTP server ditutup dengan bersih.');
+        process.exit(0);
+    });
+
+    // Safety fallback exit jika masih ada socket HTTP keep-alive yang menggantung
+    setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
