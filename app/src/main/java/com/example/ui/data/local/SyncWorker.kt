@@ -56,7 +56,11 @@ class SyncWorker(
                     additionalCost2 = item.additionalCost2,
                     additionalCostDesc1 = item.additionalCostDesc1 ?: item.additional_cost_desc1,
                     additionalCostDesc2 = item.additionalCostDesc2 ?: item.additional_cost_desc2,
-                    sn_modem = item.getEffectiveSnModem()
+                    sn_modem = item.getEffectiveSnModem(),
+                    latitude = item.latitude,
+                    longitude = item.longitude,
+                    connection_type = item.getEffectiveConnectionType(),
+                    static_ip = item.getEffectiveStaticIp()
                 )
             }
 

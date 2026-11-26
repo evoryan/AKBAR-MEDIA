@@ -152,6 +152,11 @@
                         <span>Mikrotik & ACS</span>
                     </button>
 
+                    <button onclick="switchTab('queue')" id="nav-queue" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-slate-300 hover:bg-slate-800/80 hover:text-white">
+                        <i data-lucide="sliders" class="w-4.5 h-4.5"></i>
+                        <span>Queue (Bandwidth)</span>
+                    </button>
+
                     <button onclick="switchTab('cloud-network')" id="nav-cloud-network" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-slate-300 hover:bg-slate-800/80 hover:text-white">
                         <i data-lucide="cloud" class="w-4.5 h-4.5"></i>
                         <span>Cloud Network</span>
@@ -318,6 +323,13 @@
                                         <i data-lucide="server" class="w-5 h-5"></i>
                                     </div>
                                     <span class="text-xs font-semibold text-slate-200">Mikrotik/ACS</span>
+                                </button>
+                                <!-- Queue (Bandwidth) -->
+                                <button onclick="switchTab('queue')" class="flex flex-col items-center gap-2.5 p-4 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/80 transition group">
+                                    <div class="w-11 h-11 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 group-hover:scale-110 transition">
+                                        <i data-lucide="sliders" class="w-5 h-5"></i>
+                                    </div>
+                                    <span class="text-xs font-semibold text-slate-200">Queue</span>
                                 </button>
                                 <!-- Cloud Network -->
                                 <button onclick="switchTab('cloud-network')" class="flex flex-col items-center gap-2.5 p-4 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-emerald-500/50 hover:bg-slate-800/80 transition group">
@@ -1184,6 +1196,9 @@
                                 <button onclick="switchMikrotikSubTab('radius')" id="btn-mkt-subtab-radius" class="px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-400 hover:text-white">
                                     <i data-lucide="database" class="w-4 h-4"></i> RADIUS Server
                                 </button>
+                                <button onclick="switchTab('queue')" class="px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-indigo-400 hover:bg-indigo-500/15 hover:text-indigo-300 border border-indigo-500/20">
+                                    <i data-lucide="sliders" class="w-4 h-4"></i> Simple Queue
+                                </button>
                             </div>
                         </div>
 
@@ -1707,6 +1722,148 @@
                                         </tbody>
                                     </table>
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= TAB: MIKROTIK QUEUE ================= -->
+                <section id="tab-queue" class="tab-content hidden">
+                    <div class="flex flex-col gap-6">
+                        <!-- Header & Router Selector -->
+                        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                            <div>
+                                <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
+                                    <span class="p-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400">
+                                        <i data-lucide="sliders" class="w-6 h-6"></i>
+                                    </span>
+                                    MikroTik Queue (Bandwidth Management)
+                                </h2>
+                                <p class="text-slate-400 text-sm mt-1">Monitoring Simple Queue, limitasi Upload/Download pelanggan Static IP & PPPoE, serta trafik real-time.</p>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2.5">
+                                <div class="flex items-center gap-2 bg-[#151c2c] border border-slate-800 rounded-xl px-3 py-1.5">
+                                    <i data-lucide="router" class="w-4 h-4 text-cyan-400"></i>
+                                    <span class="text-xs font-bold text-slate-400 uppercase">Router Area:</span>
+                                    <select id="queue-area-select" onchange="onQueueAreaChanged()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-cyan-500 min-w-[180px]">
+                                        <option value="">Memuat Area...</option>
+                                    </select>
+                                </div>
+                                <button onclick="loadMikrotikQueues(true)" id="btn-queue-refresh" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-md">
+                                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> Refresh Queue
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Queue Summary Cards (Total, Aktif, Disabled) -->
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div onclick="setQueueStatusFilter('ALL')" class="cursor-pointer bg-[#151c2c] border border-indigo-500/30 hover:border-indigo-400 rounded-2xl p-4 transition flex items-center justify-between">
+                                <div>
+                                    <span class="text-xs font-bold text-indigo-400 uppercase tracking-wider">Total Queue</span>
+                                    <p id="queue-stat-total" class="text-3xl font-black text-white mt-1">0</p>
+                                    <span class="text-[11px] text-slate-400">Semua Simple Queue Terdaftar</span>
+                                </div>
+                                <div class="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+                                    <i data-lucide="layers" class="w-6 h-6"></i>
+                                </div>
+                            </div>
+                            <div onclick="setQueueStatusFilter('ACTIVE')" class="cursor-pointer bg-[#151c2c] border border-emerald-500/30 hover:border-emerald-400 rounded-2xl p-4 transition flex items-center justify-between">
+                                <div>
+                                    <span class="text-xs font-bold text-emerald-400 uppercase tracking-wider">Queue Aktif</span>
+                                    <p id="queue-stat-active" class="text-3xl font-black text-emerald-400 mt-1">0</p>
+                                    <span class="text-[11px] text-slate-400">Limitasi Bandwidth Berjalan</span>
+                                </div>
+                                <div class="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                                    <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+                                </div>
+                            </div>
+                            <div onclick="setQueueStatusFilter('DISABLED')" class="cursor-pointer bg-[#151c2c] border border-rose-500/30 hover:border-rose-400 rounded-2xl p-4 transition flex items-center justify-between">
+                                <div>
+                                    <span class="text-xs font-bold text-rose-400 uppercase tracking-wider">Disabled</span>
+                                    <p id="queue-stat-disabled" class="text-3xl font-black text-rose-400 mt-1">0</p>
+                                    <span class="text-[11px] text-slate-400">Queue Dinonaktifkan</span>
+                                </div>
+                                <div class="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                                    <i data-lucide="slash" class="w-6 h-6"></i>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Live Queue Traffic Monitor Drawer (Shown when user clicks "Monitor Traffic" on any queue) -->
+                        <div id="queue-live-monitor-card" class="hidden bg-gradient-to-br from-slate-900 via-[#151c2c] to-slate-900 border border-cyan-500/40 rounded-2xl p-5 shadow-xl">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3 mb-4">
+                                <div class="flex items-center gap-3">
+                                    <span class="w-3 h-3 rounded-full bg-emerald-400 animate-ping"></span>
+                                    <div>
+                                        <div class="flex items-center gap-2">
+                                            <h3 class="text-sm font-extrabold text-white uppercase tracking-wide">Realtime Queue Traffic Monitor</h3>
+                                            <span id="queue-mon-badge" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">LIVE 1s</span>
+                                        </div>
+                                        <p class="text-xs text-slate-400 mt-0.5">
+                                            Queue: <span id="queue-mon-name" class="font-bold text-cyan-400">-</span>
+                                            • Target IP: <span id="queue-mon-target" class="font-mono text-slate-200">-</span>
+                                        </p>
+                                    </div>
+                                </div>
+                                <button onclick="stopQueueTrafficMonitor()" class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-bold transition flex items-center gap-1.5 self-start sm:self-auto">
+                                    <i data-lucide="x-circle" class="w-4 h-4"></i> Tutup Monitor
+                                </button>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+                                <div class="flex flex-col gap-3">
+                                    <div class="bg-slate-950/70 border border-amber-500/30 rounded-xl p-3.5 flex items-center justify-between">
+                                        <div>
+                                            <span class="text-[11px] font-bold text-amber-400 uppercase">↑ Upload (TX)</span>
+                                            <p id="queue-mon-tx" class="text-xl font-black text-white mt-0.5">0 bps</p>
+                                            <span id="queue-mon-max-up" class="text-[10px] text-slate-400">Max Limit: -</span>
+                                        </div>
+                                        <div class="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center font-bold">↑</div>
+                                    </div>
+                                    <div class="bg-slate-950/70 border border-cyan-500/30 rounded-xl p-3.5 flex items-center justify-between">
+                                        <div>
+                                            <span class="text-[11px] font-bold text-cyan-400 uppercase">↓ Download (RX)</span>
+                                            <p id="queue-mon-rx" class="text-xl font-black text-white mt-0.5">0 bps</p>
+                                            <span id="queue-mon-max-down" class="text-[10px] text-slate-400">Max Limit: -</span>
+                                        </div>
+                                        <div class="w-10 h-10 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center font-bold">↓</div>
+                                    </div>
+                                </div>
+                                <div class="md:col-span-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+                                    <div class="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+                                        <span>Grafik Trafik Real-Time (30 Detik Terakhir)</span>
+                                        <div class="flex items-center gap-3">
+                                            <span class="flex items-center gap-1 text-amber-400 font-semibold"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Upload (TX)</span>
+                                            <span class="flex items-center gap-1 text-cyan-400 font-semibold"><span class="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block"></span> Download (RX)</span>
+                                        </div>
+                                    </div>
+                                    <canvas id="queue-traffic-canvas" height="125" class="w-full h-32"></canvas>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Search & Filter Bar -->
+                        <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div class="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+                                <button onclick="setQueueStatusFilter('ALL')" id="btn-queue-filter-ALL" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 transition">
+                                    Semua
+                                </button>
+                                <button onclick="setQueueStatusFilter('ACTIVE')" id="btn-queue-filter-ACTIVE" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition">
+                                    Aktif
+                                </button>
+                                <button onclick="setQueueStatusFilter('DISABLED')" id="btn-queue-filter-DISABLED" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition">
+                                    Disabled
+                                </button>
+                            </div>
+                            <div class="relative flex-1 max-w-md">
+                                <i data-lucide="search" class="w-4 h-4 text-slate-500 absolute left-3.5 top-2.5"></i>
+                                <input type="text" id="queue-search-input" oninput="renderMikrotikQueues()" placeholder="Cari Nama Queue, Target IP, atau Komentar..." class="w-full bg-slate-900 border border-slate-700 rounded-xl pl-10 pr-4 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+                            </div>
+                        </div>
+
+                        <!-- Queue Cards Grid -->
+                        <div id="queue-cards-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                            <div class="col-span-full bg-[#151c2c] border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">
+                                Pilih Router Area untuk menampilkan daftar Simple Queue MikroTik.
                             </div>
                         </div>
                     </div>
@@ -2780,8 +2937,11 @@
 
                 <div class="grid grid-cols-2 gap-3">
                     <div class="bg-slate-900/50 p-3 rounded-xl border border-slate-800">
-                        <span class="text-slate-500">PPPoE Secret / Username:</span>
-                        <p class="font-bold text-white mt-0.5" id="det-cust-username">-</p>
+                        <div class="flex items-center justify-between">
+                            <span class="text-slate-500" id="det-cust-conn-label">PPPoE Secret / Username:</span>
+                            <span id="det-cust-conn-badge" class="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">PPPoE</span>
+                        </div>
+                        <p class="font-bold text-white mt-0.5 break-all" id="det-cust-username">-</p>
                     </div>
                     <div class="bg-slate-900/50 p-3 rounded-xl border border-slate-800">
                         <span class="text-slate-500">SN Modem:</span>
@@ -2838,10 +2998,10 @@
                     </div>
                 </div>
 
-                <!-- Status Sesi Mikrotik Secret -->
+                <!-- Status Sesi Mikrotik (PPPoE atau Static IP / Simple Queue) -->
                 <div class="bg-slate-900/70 p-3.5 rounded-xl border border-cyan-500/20 flex flex-col gap-2">
                     <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-                        <span class="text-xs font-bold text-cyan-400 flex items-center gap-1.5 uppercase tracking-wider">
+                        <span id="det-mkt-card-title" class="text-xs font-bold text-cyan-400 flex items-center gap-1.5 uppercase tracking-wider">
                             <i data-lucide="router" class="w-4 h-4"></i> Status Sesi Mikrotik (PPPoE)
                         </span>
                         <span id="det-mkt-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400">Memuat...</span>
@@ -2852,16 +3012,47 @@
                             <p class="font-bold text-slate-200" id="det-mkt-router-name">-</p>
                         </div>
                         <div>
-                            <span class="text-slate-500">Profile / Limit:</span>
+                            <span class="text-slate-500" id="det-mkt-profile-label">Profile / Limit:</span>
                             <p class="font-bold text-emerald-400" id="det-mkt-profile">-</p>
                         </div>
                         <div>
-                            <span class="text-slate-500">Local / Remote IP:</span>
+                            <span class="text-slate-500" id="det-mkt-ip-label">Local / Remote IP:</span>
                             <p class="font-mono text-slate-300" id="det-mkt-ip">-</p>
                         </div>
                         <div>
-                            <span class="text-slate-500">Uptime Sesi:</span>
+                            <span class="text-slate-500" id="det-mkt-uptime-label">Uptime Sesi:</span>
                             <p class="font-bold text-amber-400" id="det-mkt-uptime">-</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Peta Lokasi & Titik Koordinat Pelanggan -->
+                <div class="bg-slate-900/70 p-3.5 rounded-xl border border-indigo-500/25 flex flex-col gap-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                        <span class="text-xs font-bold text-indigo-400 flex items-center gap-1.5 uppercase tracking-wider">
+                            <i data-lucide="map-pin" class="w-4 h-4"></i> Titik Koordinat & Lokasi Pelanggan
+                        </span>
+                        <div class="flex items-center gap-1.5">
+                            <span id="det-cust-coords-badge" class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Belum diset</span>
+                            <a id="det-cust-gmaps-link" href="#" target="_blank" rel="noopener" class="hidden px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 transition">
+                                Buka Maps ↗
+                            </a>
+                        </div>
+                    </div>
+                    <div id="det-cust-map-canvas" class="w-full h-52 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 z-10"></div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="det-cust-lat-input" placeholder="Latitude (cth: -7.412345)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-200">
+                        <input type="text" id="det-cust-lng-input" placeholder="Longitude (cth: 112.583456)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-200">
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[10px] text-slate-400">Klik peta atau geser pin untuk mengubah titik koordinat pelanggan.</span>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="useGpsForCustomerDetailMap()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] font-bold transition">
+                                GPS Saya
+                            </button>
+                            <button type="button" onclick="saveCustomerDetailCoordinates()" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold transition">
+                                Simpan Titik
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -3043,22 +3234,58 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <!-- PPPoE Secret -->
-                    <div class="flex flex-col gap-1.5">
-                        <div class="flex items-center justify-between gap-2">
-                            <label class="text-xs font-semibold text-slate-400">PPPOE SECRET / USERNAME</label>
-                            <button type="button" onclick="loadCustomerSecretSuggestions()" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold">Muat dari RADIUS/Mikrotik</button>
+                <!-- Pilihan Tipe Koneksi: PPPoE vs Non-PPPoE (Static IP) -->
+                <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col gap-3">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <label class="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+                            <i data-lucide="network" class="w-4 h-4"></i> Tipe Koneksi Jaringan Pelanggan
+                        </label>
+                        <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+                            <button type="button" id="btn-conn-type-pppoe" onclick="setCustomerConnectionType('PPPOE')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                                PPPoE Secret
+                            </button>
+                            <button type="button" id="btn-conn-type-static" onclick="setCustomerConnectionType('STATIC')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
+                                Non-PPPoE (Static IP)
+                            </button>
                         </div>
-                        <input type="text" id="cust-username" list="cust-secret-datalist" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: akbar@wifi">
-                        <datalist id="cust-secret-datalist"></datalist>
                     </div>
-                    <!-- PPPoE Password -->
-                    <div class="flex flex-col gap-1.5">
-                        <label class="text-xs font-semibold text-slate-400">PPPOE PASSWORD (OPSIONAL / SYNC RADIUS)</label>
-                        <input type="text" id="cust-password" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Isi untuk auto-sync ke RADIUS">
+                    <input type="hidden" id="cust-connectionType" value="PPPOE">
+
+                    <!-- Mode PPPoE -->
+                    <div id="cust-conn-pppoe-box" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <!-- PPPoE Secret -->
+                        <div class="flex flex-col gap-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-xs font-semibold text-slate-400">PPPOE SECRET / USERNAME</label>
+                                <button type="button" onclick="loadCustomerSecretSuggestions()" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold">Muat dari RADIUS/Mikrotik</button>
+                            </div>
+                            <input type="text" id="cust-username" list="cust-secret-datalist" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: akbar@wifi">
+                            <datalist id="cust-secret-datalist"></datalist>
+                        </div>
+                        <!-- PPPoE Password -->
+                        <div class="flex flex-col gap-1.5">
+                            <label class="text-xs font-semibold text-slate-400">PPPOE PASSWORD (OPSIONAL / SYNC RADIUS)</label>
+                            <input type="text" id="cust-password" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Isi untuk auto-sync ke RADIUS">
+                        </div>
                     </div>
-                    <!-- Paket Layanan -->
+
+                    <!-- Mode Non-PPPoE (Static IP / Simple Queue) -->
+                    <div id="cust-conn-static-box" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="flex flex-col gap-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-xs font-semibold text-amber-400">IP ADDRESS STATIC / TARGET QUEUE</label>
+                                <button type="button" onclick="loadCustomerStaticQueueSuggestions()" class="text-[10px] text-amber-400 hover:text-amber-300 font-semibold">Muat dari Queue Mikrotik</button>
+                            </div>
+                            <input type="text" id="cust-staticIp" list="cust-static-queue-datalist" oninput="onCustomerStaticIpInput()" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200 font-mono" placeholder="Contoh: 192.168.10.25">
+                            <datalist id="cust-static-queue-datalist"></datalist>
+                        </div>
+                        <div class="flex flex-col gap-1.5">
+                            <label class="text-xs font-semibold text-slate-400">NAMA SIMPLE QUEUE / IDENTITAS (OPSIONAL)</label>
+                            <input type="text" id="cust-staticQueueName" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Nama Queue di Mikrotik (opsional)">
+                        </div>
+                    </div>
+
+                    <!-- Paket Layanan (Berlaku untuk PPPoE maupun Static IP) -->
                     <div class="flex flex-col gap-1.5">
                         <label class="text-xs font-semibold text-slate-400">PAKET LAYANAN</label>
                         <select id="cust-packageName" required class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-300"></select>
@@ -3078,6 +3305,35 @@
                         <label class="text-xs font-semibold text-slate-400">PORT ODP</label>
                         <input type="text" id="cust-odpPort" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Nomor Port (contoh: 1)">
                     </div>
+                </div>
+
+                <!-- Titik Koordinat & Peta Lokasi Pelanggan -->
+                <div class="p-4 rounded-xl bg-slate-900/60 border border-indigo-500/25 flex flex-col gap-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="text-xs font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-2">
+                            <i data-lucide="map-pin" class="w-4 h-4"></i> Titik Koordinat & Peta Lokasi Pelanggan
+                        </h4>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="useGpsForCustomerFormMap()" class="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-bold transition flex items-center gap-1">
+                                <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i> Lokasi GPS Saya
+                            </button>
+                            <button type="button" onclick="clearCustomerFormCoordinates()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold transition">
+                                Reset Titik
+                            </button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="flex flex-col gap-1">
+                            <label class="text-[11px] font-semibold text-slate-400">LATITUDE</label>
+                            <input type="text" id="cust-latitude" oninput="syncCustomerFormMapFromInputs()" class="bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs font-mono text-slate-200" placeholder="-7.412345">
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label class="text-[11px] font-semibold text-slate-400">LONGITUDE</label>
+                            <input type="text" id="cust-longitude" oninput="syncCustomerFormMapFromInputs()" class="bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs font-mono text-slate-200" placeholder="112.583456">
+                        </div>
+                    </div>
+                    <div id="cust-form-map-canvas" class="w-full h-56 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 z-10"></div>
+                    <span class="text-[11px] text-slate-400">Klik pada peta atau geser marker untuk menentukan titik rumah/lokasi pelanggan.</span>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-4">

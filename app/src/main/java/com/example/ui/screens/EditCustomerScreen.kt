@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.example.ui.data.remote.ApiClient
+import com.example.ui.data.remote.MikrotikQueue
+import com.example.ui.components.CustomerCoordinateMapCard
 import com.example.ui.data.OdpItem
 import java.util.Calendar
 import java.text.SimpleDateFormat
@@ -59,6 +61,10 @@ fun EditCustomerScreen(customerId: String,
     var phone by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var snModem by remember { mutableStateOf("") }
+    var latitude by remember { mutableStateOf("") }
+    var longitude by remember { mutableStateOf("") }
+    var connectionType by remember { mutableStateOf("PPPOE") }
+    var staticIp by remember { mutableStateOf("") }
     
     var registerDate by remember { mutableStateOf("") }
     var billingDate by remember { mutableStateOf("") }
@@ -81,6 +87,10 @@ fun EditCustomerScreen(customerId: String,
     var areas by remember { mutableStateOf<List<Area>>(emptyList()) }
     var packages by remember { mutableStateOf<List<InternetPackage>>(emptyList()) }
     var secrets by remember { mutableStateOf<List<PPPoESecret>>(emptyList()) }
+    var mikrotikQueues by remember { mutableStateOf<List<MikrotikQueue>>(emptyList()) }
+    var isLoadingQueues by remember { mutableStateOf(false) }
+    var showQueuePickerDialog by remember { mutableStateOf(false) }
+    var queueSearchQuery by remember { mutableStateOf("") }
     var odps by remember { mutableStateOf<List<OdpItem>>(emptyList()) }
     var customers by remember { mutableStateOf<List<Customer>>(emptyList()) }
     var isLoadingSecrets by remember { mutableStateOf(false) }
@@ -204,6 +214,10 @@ fun EditCustomerScreen(customerId: String,
                     selectedSecret = com.example.ui.screens.PPPoESecret(id = "", name = cust.pppoeSecret, profile = "", status = "", ipAddress = "", uptime = "")
                     secretInput = cust.pppoeSecret
                 }
+                latitude = cust.latitude ?: ""
+                longitude = cust.longitude ?: ""
+                connectionType = cust.getEffectiveConnectionType()
+                staticIp = cust.getEffectiveStaticIp()
             }
         } catch (e: Exception) {
             if (originalCustomer == null) {
@@ -274,6 +288,9 @@ fun EditCustomerScreen(customerId: String,
             }
             
             isLoadingSecrets = false
+            isLoadingQueues = true
+            mikrotikQueues = runCatching { ApiClient.apiService.getMikrotikQueues(selectedArea!!.id) }.getOrDefault(emptyList())
+            isLoadingQueues = false
         }
     }
 
@@ -310,6 +327,14 @@ fun EditCustomerScreen(customerId: String,
                     originalCustomer?.price ?: "Rp. 0"
                 }
 
+                val effectiveUsername = if (connectionType == "STATIC") {
+                    staticIp.trim().ifBlank { originalCustomer?.username ?: name.lowercase().replace(" ", "") }
+                } else {
+                    if (secretInput.isNotBlank()) secretInput else originalCustomer?.username ?: name.lowercase().replace(" ", "")
+                }
+                val effectiveSecret = if (connectionType == "STATIC") "" else secretInput
+                val effectiveStaticIp = if (connectionType == "STATIC") staticIp.trim() else ""
+
                 val updatedCust = Customer(
                     id = customerId,
                     name = name.trim(),
@@ -317,7 +342,7 @@ fun EditCustomerScreen(customerId: String,
                     area = selectedArea?.name ?: originalCustomer?.area ?: "Semua",
                     address = cleanAddress.ifEmpty { null },
                     alamat = cleanAddress.ifEmpty { null },
-                    username = if (secretInput.isNotBlank()) secretInput else originalCustomer?.username ?: name.lowercase().replace(" ", ""),
+                    username = effectiveUsername,
                     billingDate = billingDate.ifEmpty { originalCustomer?.billingDate ?: "1" },
                     registerDate = registerDate,
                     isolateDate = isolateDate,
@@ -331,11 +356,15 @@ fun EditCustomerScreen(customerId: String,
                     additionalCostDesc2 = desc2Trimmed,
                     additional_cost_desc1 = desc1Trimmed,
                     additional_cost_desc2 = desc2Trimmed,
-                    pppoeSecret = secretInput,
+                    pppoeSecret = effectiveSecret,
                     odpId = selectedOdp?.id?.toString() ?: originalCustomer?.odpId,
                     odpPort = selectedPort.ifEmpty { originalCustomer?.odpPort ?: "" },
                     snModem = snModem.trim(),
-                    serialNumber = snModem.trim()
+                    serialNumber = snModem.trim(),
+                    latitude = latitude.trim(),
+                    longitude = longitude.trim(),
+                    connectionType = connectionType,
+                    staticIp = effectiveStaticIp
                 )
 
                 ApiClient.apiService.updateCustomer(customerId, updatedCust)
@@ -366,7 +395,11 @@ fun EditCustomerScreen(customerId: String,
                             additionalCost2 = updatedCust.additionalCost2,
                             additionalCostDesc1 = desc1Trimmed,
                             additionalCostDesc2 = desc2Trimmed,
-                            sn_modem = updatedCust.snModem
+                            sn_modem = updatedCust.snModem,
+                            latitude = updatedCust.latitude,
+                            longitude = updatedCust.longitude,
+                            connection_type = updatedCust.getEffectiveConnectionType(),
+                            static_ip = updatedCust.getEffectiveStaticIp()
                         )
                     )
                 } catch (eDb: Exception) {
@@ -514,6 +547,59 @@ fun EditCustomerScreen(customerId: String,
                 }
             },
             confirmButton = { TextButton(onClick = { showSecretDialog = false; secretSearchQuery = "" }) { Text("Tutup") } }
+        )
+    }
+
+    if (showQueuePickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showQueuePickerDialog = false },
+            title = { Text("Pilih Simple Queue / IP Static") },
+            text = {
+                if (isLoadingQueues) {
+                    CircularProgressIndicator(color = neonCyan)
+                } else if (mikrotikQueues.isEmpty()) {
+                    Text("Tidak ada Simple Queue di router area ini atau Anda dapat mengetik IP Static secara manual.")
+                } else {
+                    Column {
+                        OutlinedTextField(
+                            value = queueSearchQuery,
+                            onValueChange = { queueSearchQuery = it },
+                            label = { Text("Cari Nama Queue / IP Target") },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            singleLine = true
+                        )
+                        val filteredQueues = mikrotikQueues.filter {
+                            it.name.contains(queueSearchQuery, ignoreCase = true) ||
+                                it.target.contains(queueSearchQuery, ignoreCase = true)
+                        }
+                        if (filteredQueues.isEmpty()) {
+                            Text("Tidak ada Simple Queue yang cocok.")
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                                items(filteredQueues.size) { index ->
+                                    val q = filteredQueues[index]
+                                    val cleanTargetIp = q.target.substringBefore("/").substringBefore(",").trim()
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            staticIp = cleanTargetIp.ifBlank { q.name }
+                                            showQueuePickerDialog = false
+                                            queueSearchQuery = ""
+                                        }.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(text = q.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = textMain)
+                                        Text(
+                                            text = "Target: ${q.target} • Limit: ${q.effectiveUploadMaxLimit.ifBlank { "-" }}/${q.effectiveDownloadMaxLimit.ifBlank { "-" }}",
+                                            fontSize = 11.sp,
+                                            color = neonCyan
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showQueuePickerDialog = false; queueSearchQuery = "" }) { Text("Tutup") } }
         )
     }
 
@@ -942,6 +1028,18 @@ fun EditCustomerScreen(customerId: String,
                             singleLine = true
                         )
                         Spacer(modifier = Modifier.height(16.dp))
+
+                        CustomerCoordinateMapCard(
+                            latitude = latitude,
+                            longitude = longitude,
+                            onCoordinatesChange = { lat, lng ->
+                                latitude = lat
+                                longitude = lng
+                            },
+                            isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+                            customerName = name.ifBlank { "Pelanggan" }
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
                         
                         // Tanggal Register
                         OutlinedTextField(
@@ -1122,51 +1220,134 @@ fun EditCustomerScreen(customerId: String,
                             Text("SIMPAN SEKARANG", fontWeight = FontWeight.Bold)
                         }
                     } else if (selectedTabIndex == 1) {
-                        Text("Pilih Secret PPPoE untuk binding pelanggan:", color = textMain, fontSize = 14.sp)
+                        Text("Tipe Koneksi Pelanggan:", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val isPppoe = connectionType != "STATIC"
+                            OutlinedButton(
+                                onClick = { connectionType = "PPPOE" },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isPppoe) neonCyan.copy(alpha = 0.16f) else Color.Transparent,
+                                    contentColor = if (isPppoe) neonCyan else textSecondary
+                                ),
+                                border = androidx.compose.foundation.BorderStroke(1.5.dp, if (isPppoe) neonCyan else textSecondary.copy(alpha = 0.4f))
+                            ) {
+                                Text("PPPoE Secret", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+
+                            OutlinedButton(
+                                onClick = { connectionType = "STATIC" },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (!isPppoe) Color(0xFFF59E0B).copy(alpha = 0.16f) else Color.Transparent,
+                                    contentColor = if (!isPppoe) Color(0xFFF59E0B) else textSecondary
+                                ),
+                                border = androidx.compose.foundation.BorderStroke(1.5.dp, if (!isPppoe) Color(0xFFF59E0B) else textSecondary.copy(alpha = 0.4f))
+                            ) {
+                                Text("Non-PPPoE (Static IP)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(16.dp))
-                        
-                        OutlinedTextField(
-                            value = secretInput,
-                            onValueChange = { newValue ->
-                                secretInput = newValue
-                                selectedSecret = secrets.find { it.name.equals(newValue, ignoreCase = true) }
-                            },
-                            label = { Text("PPPoE Secret", color = textSecondary) },
-                            trailingIcon = {
-                                IconButton(onClick = {
+
+                        if (connectionType == "STATIC") {
+                            Text("Masukkan IP Address Static atau pilih dari Simple Queue MikroTik:", color = textMain, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            OutlinedTextField(
+                                value = staticIp,
+                                onValueChange = { staticIp = it },
+                                label = { Text("IP Address Static / Target Queue", color = textSecondary) },
+                                placeholder = { Text("Contoh: 192.168.10.25", color = textSecondary.copy(alpha = 0.5f)) },
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        if (selectedArea == null) {
+                                            Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu untuk melihat Simple Queue", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            showQueuePickerDialog = true
+                                        }
+                                    }) {
+                                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Pilih Simple Queue", tint = Color(0xFFF59E0B))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color(0xFFF59E0B),
+                                    unfocusedBorderColor = textSecondary,
+                                    focusedTextColor = textMain,
+                                    unfocusedTextColor = textMain
+                                ),
+                                singleLine = true
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = cardBg),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "Info Non-PPPoE (Static IP): Isolir otomatis dan buka isolir akan dikelola melalui Firewall Address-List (ISOLIR) dan Simple Queue MikroTik berdasarkan IP Static pelanggan.",
+                                    color = textSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            Text("Pilih Secret PPPoE untuk binding pelanggan:", color = textMain, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            
+                            OutlinedTextField(
+                                value = secretInput,
+                                onValueChange = { newValue ->
+                                    secretInput = newValue
+                                    selectedSecret = secrets.find { it.name.equals(newValue, ignoreCase = true) }
+                                },
+                                label = { Text("PPPoE Secret", color = textSecondary) },
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        if (selectedArea == null && !radiusEnabled) {
+                                            Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            showSecretDialog = true 
+                                        }
+                                    }) {
+                                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Pilih", tint = neonCyan)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = neonCyan,
+                                    unfocusedBorderColor = textSecondary,
+                                    focusedTextColor = textMain,
+                                    unfocusedTextColor = textMain
+                                )
+                            )
+                            
+                            Spacer(modifier = Modifier.height(16.dp))
+                            OutlinedButton(
+                                onClick = { 
                                     if (selectedArea == null && !radiusEnabled) {
                                         Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu", Toast.LENGTH_SHORT).show()
                                     } else {
-                                        showSecretDialog = true 
+                                        showAddSecretDialog = true 
                                     }
-                                }) {
-                                    Icon(Icons.Filled.ArrowDropDown, contentDescription = "Pilih", tint = neonCyan)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = neonCyan,
-                                unfocusedBorderColor = textSecondary,
-                                focusedTextColor = textMain,
-                                unfocusedTextColor = textMain
-                            )
-                        )
-                        
-                        Spacer(modifier = Modifier.height(16.dp))
-                        OutlinedButton(
-                            onClick = { 
-                                if (selectedArea == null && !radiusEnabled) {
-                                    Toast.makeText(context, "Pilih area di Tab Akun terlebih dahulu", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    showAddSecretDialog = true 
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = neonCyan),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, neonCyan),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(if (radiusEnabled) "+ Tambah Secret Baru (RADIUS)" else "+ Tambah Secret Baru", fontWeight = FontWeight.Bold)
+                                },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = neonCyan),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, neonCyan),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (radiusEnabled) "+ Tambah Secret Baru (RADIUS)" else "+ Tambah Secret Baru", fontWeight = FontWeight.Bold)
+                            }
                         }
                         
                         Spacer(modifier = Modifier.height(32.dp))

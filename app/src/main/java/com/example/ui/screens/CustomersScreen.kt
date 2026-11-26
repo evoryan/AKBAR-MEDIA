@@ -130,7 +130,11 @@ fun CustomersScreen(
                             additionalCost2 = item.getEffectiveCost2(),
                             additionalCostDesc1 = item.getEffectiveDesc1(),
                             additionalCostDesc2 = item.getEffectiveDesc2(),
-                            sn_modem = item.getEffectiveSnModem()
+                            sn_modem = item.getEffectiveSnModem(),
+                            latitude = item.latitude,
+                            longitude = item.longitude,
+                            connection_type = item.getEffectiveConnectionType(),
+                            static_ip = item.getEffectiveStaticIp()
                         )
                     }
                     if (mapped.isNotEmpty()) {
@@ -186,7 +190,11 @@ fun CustomersScreen(
                                 additionalCost2 = item.getEffectiveCost2(),
                                 additionalCostDesc1 = item.getEffectiveCostDesc1(),
                                 additionalCostDesc2 = item.getEffectiveCostDesc2(),
-                                sn_modem = item.getEffectiveSnModem()
+                                sn_modem = item.getEffectiveSnModem(),
+                                latitude = item.latitude,
+                                longitude = item.longitude,
+                                connection_type = item.getEffectiveConnectionType(),
+                                static_ip = item.getEffectiveStaticIp()
                             )
                         }
                         if (mapped.isNotEmpty()) {
@@ -687,11 +695,34 @@ data class Customer(
     @Json(name = "sn_modem") val snModem: String? = null,
     @Json(name = "serial_number") val serialNumber: String? = null,
     val latitude: String? = null,
-    val longitude: String? = null
+    val longitude: String? = null,
+    @Json(name = "connection_type") val connectionType: String? = null,
+    @Json(name = "static_ip") val staticIp: String? = null
 ) {
     val register_date: String? get() = registerDate
     val isolate_date: String? get() = isolateDate
     val header_bg_url: String? get() = headerBgUrl
+    val connection_type: String? get() = connectionType
+    val static_ip: String? get() = staticIp
+
+    fun getEffectiveConnectionType(): String {
+        val raw = connectionType?.trim()?.uppercase() ?: ""
+        if (raw == "STATIC") return "STATIC"
+        if (!staticIp.isNullOrBlank() && pppoeSecret.isNullOrBlank()) return "STATIC"
+        return "PPPOE"
+    }
+
+    fun isStaticIp(): Boolean = getEffectiveConnectionType() == "STATIC"
+
+    fun getEffectiveStaticIp(): String {
+        return staticIp?.takeIf { it.isNotBlank() } ?: ""
+    }
+
+    fun hasValidCoordinates(): Boolean {
+        val lat = latitude?.toDoubleOrNull()
+        val lng = longitude?.toDoubleOrNull()
+        return lat != null && lng != null && kotlin.math.abs(lat) > 0.0001
+    }
 
     fun getEffectiveSnModem(): String? {
         return snModem?.takeIf { it.isNotBlank() } ?: serialNumber?.takeIf { it.isNotBlank() }
@@ -849,9 +880,26 @@ fun CustomerItem(
                         Text(text = customer.id, color = neonCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(text = customer.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = textMain, maxLines = 1)
+                    if (customer.isStaticIp()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "STATIC IP",
+                                color = Color(0xFFF59E0B),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 
-                Text(text = "${customer.phone} • ${customer.area}", fontSize = 11.sp, color = textSecondary, maxLines = 1)
+                val connSub = if (customer.isStaticIp() && customer.getEffectiveStaticIp().isNotBlank()) {
+                    " • IP: ${customer.getEffectiveStaticIp()}"
+                } else ""
+                Text(text = "${customer.phone} • ${customer.area}$connSub", fontSize = 11.sp, color = textSecondary, maxLines = 1)
                 
                 val hasDiscount = !customer.discount.isNullOrEmpty() && customer.discount != "0" && !customer.discount.contains("Rp. 0") && !customer.discount.contains("Dskn : Rp. 0")
                 if (isNewCustomer || customer.status.contains("ISOLIR", ignoreCase = true) || hasDiscount) {

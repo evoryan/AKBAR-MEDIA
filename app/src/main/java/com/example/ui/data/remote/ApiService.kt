@@ -750,13 +750,21 @@ data class CustomerSyncItem(
     @com.squareup.moshi.Json(name = "additional_cost_desc1") val additional_cost_desc1: String? = null,
     @com.squareup.moshi.Json(name = "additional_cost_desc2") val additional_cost_desc2: String? = null,
     @com.squareup.moshi.Json(name = "sn_modem") val sn_modem: String? = null,
-    @com.squareup.moshi.Json(name = "serial_number") val serial_number: String? = null
+    @com.squareup.moshi.Json(name = "serial_number") val serial_number: String? = null,
+    val latitude: String? = null,
+    val longitude: String? = null,
+    val connection_type: String? = null,
+    val connectionType: String? = null,
+    val static_ip: String? = null,
+    val staticIp: String? = null
 ) {
     fun getEffectiveCost1(): String? = additionalCost1?.takeIf { it.isNotBlank() } ?: additional_cost1?.takeIf { it.isNotBlank() }
     fun getEffectiveCost2(): String? = additionalCost2?.takeIf { it.isNotBlank() } ?: additional_cost2?.takeIf { it.isNotBlank() }
     fun getEffectiveDesc1(): String? = additionalCostDesc1?.takeIf { it.isNotBlank() } ?: additional_cost_desc1?.takeIf { it.isNotBlank() }
     fun getEffectiveDesc2(): String? = additionalCostDesc2?.takeIf { it.isNotBlank() } ?: additional_cost_desc2?.takeIf { it.isNotBlank() }
     fun getEffectiveSnModem(): String? = sn_modem?.takeIf { it.isNotBlank() } ?: serial_number?.takeIf { it.isNotBlank() }
+    fun getEffectiveConnectionType(): String = (connection_type?.takeIf { it.isNotBlank() } ?: connectionType?.takeIf { it.isNotBlank() } ?: "PPPOE").uppercase()
+    fun getEffectiveStaticIp(): String? = static_ip?.takeIf { it.isNotBlank() } ?: staticIp?.takeIf { it.isNotBlank() }
 }
 
 data class TagihanSyncItem(

@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.example.ui.data.remote.ApiClient
+import com.example.ui.data.remote.MapCoordinatesRequest
+import com.example.ui.data.remote.MikrotikQueue
+import com.example.ui.components.CustomerCoordinateMapCard
 import com.example.ui.data.OdpItem
 import com.example.ui.data.remote.PaymentRequest
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -90,6 +93,10 @@ fun CustomerDetailScreen(
     var odpItem by remember { mutableStateOf<OdpItem?>(null) }
     var mikrotikStatus by remember { mutableStateOf<String>("-") }
     var mikrotikUptime by remember { mutableStateOf<String>("") }
+    var matchedQueue by remember { mutableStateOf<MikrotikQueue?>(null) }
+    var editLatitude by remember { mutableStateOf("") }
+    var editLongitude by remember { mutableStateOf("") }
+    var isSavingCoordinates by remember { mutableStateOf(false) }
     var acsDevice by remember { mutableStateOf<com.example.ui.screens.AcsDevice?>(null) }
     var isAcsLoading by remember { mutableStateOf(false) }
     var isAcsExpanded by remember { mutableStateOf(false) }
@@ -265,25 +272,65 @@ fun CustomerDetailScreen(
         }
     }
 
+    LaunchedEffect(customer?.id, customer?.latitude, customer?.longitude) {
+        val c = customer
+        if (c != null) {
+            editLatitude = c.latitude ?: ""
+            editLongitude = c.longitude ?: ""
+        }
+    }
+
     LaunchedEffect(customer) {
         val c = customer
-        if (c != null && !c.pppoeSecret.isNullOrEmpty() && c.area.isNotEmpty()) {
-            isMikrotikLoading = true
-            try {
-                val areas = ApiClient.apiService.getAreas()
-                val area = areas.find { it.name == c.area }
-                if (area != null) {
-                    val secrets = ApiClient.apiService.getMikrotikSecrets(area.id)
-                    val sec = secrets.find { it.name == c.pppoeSecret }
-                    if (sec != null) {
-                        mikrotikStatus = sec.status
-                        mikrotikUptime = sec.uptime
+        if (c != null && c.area.isNotEmpty()) {
+            val isStatic = c.isStaticIp()
+            val staticTarget = c.getEffectiveStaticIp()
+            if (isStatic && staticTarget.isNotBlank()) {
+                isMikrotikLoading = true
+                try {
+                    val areas = ApiClient.apiService.getAreas()
+                    val area = areas.find { it.name == c.area }
+                    if (area != null) {
+                        val queues = ApiClient.apiService.getMikrotikQueues(area.id)
+                        val q = queues.find {
+                            val cleanTarget = it.target.substringBefore("/").substringBefore(",").trim()
+                            cleanTarget.equals(staticTarget, ignoreCase = true) ||
+                                it.target.contains(staticTarget, ignoreCase = true) ||
+                                it.name.equals(staticTarget, ignoreCase = true) ||
+                                it.name.equals(c.name, ignoreCase = true)
+                        }
+                        matchedQueue = q
+                        if (q != null) {
+                            mikrotikStatus = if (q.disabled) "DISABLED" else "QUEUE AKTIF"
+                            mikrotikUptime = "${q.effectiveUploadMaxLimit.ifBlank { "-" }} / ${q.effectiveDownloadMaxLimit.ifBlank { "-" }}"
+                        } else {
+                            mikrotikStatus = "STATIC IP"
+                            mikrotikUptime = ""
+                        }
                     }
+                } catch (e: Exception) {
+                    mikrotikStatus = "Error"
+                } finally {
+                    isMikrotikLoading = false
                 }
-            } catch (e: Exception) {
-                mikrotikStatus = "Error"
-            } finally {
-                isMikrotikLoading = false
+            } else if (!c.pppoeSecret.isNullOrEmpty()) {
+                isMikrotikLoading = true
+                try {
+                    val areas = ApiClient.apiService.getAreas()
+                    val area = areas.find { it.name == c.area }
+                    if (area != null) {
+                        val secrets = ApiClient.apiService.getMikrotikSecrets(area.id)
+                        val sec = secrets.find { it.name == c.pppoeSecret }
+                        if (sec != null) {
+                            mikrotikStatus = sec.status
+                            mikrotikUptime = sec.uptime
+                        }
+                    }
+                } catch (e: Exception) {
+                    mikrotikStatus = "Error"
+                } finally {
+                    isMikrotikLoading = false
+                }
             }
         }
     }
@@ -794,11 +841,38 @@ fun CustomerDetailScreen(
                         
                         // Rincian Jaringan
                         CardSection(title = "Rincian Jaringan", cardBg = cardBg, cardBorder = cardBorder, textMain = textMain) {
+                            val isStaticCust = customer?.isStaticIp() == true
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column {
-                                    Text("Mikrotik Secret", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            if (isStaticCust) "Non-PPPoE (Static IP)" else "Mikrotik Secret",
+                                            color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isStaticCust) Color(0xFFF59E0B).copy(alpha = 0.16f) else neonCyan.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = if (isStaticCust) "STATIC IP" else "PPPoE",
+                                                color = if (isStaticCust) Color(0xFFF59E0B) else neonCyan,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                     Text("Sumber: ${customer?.area}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
-                                    Text("User: ${customer?.pppoeSecret?.takeIf { it.isNotBlank() } ?: "-"}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
+                                    if (isStaticCust) {
+                                        Text("IP Static / Target: ${customer?.getEffectiveStaticIp()?.ifBlank { "-" } ?: "-"}", color = Color(0xFFF59E0B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        if (matchedQueue != null) {
+                                            Text("Simple Queue: ${matchedQueue?.name} (${matchedQueue?.effectiveUploadMaxLimit?.ifBlank { "-" }} ↑ / ${matchedQueue?.effectiveDownloadMaxLimit?.ifBlank { "-" }} ↓)", color = neonCyan, fontSize = 11.sp)
+                                        }
+                                    } else {
+                                        Text("User: ${customer?.pppoeSecret?.takeIf { it.isNotBlank() } ?: "-"}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
+                                    }
                                 }
                                 if (isMikrotikLoading) {
                                     CircularProgressIndicator(
@@ -807,13 +881,32 @@ fun CustomerDetailScreen(
                                         strokeWidth = 2.dp
                                     )
                                 } else {
+                                    val isPositiveStatus = mikrotikStatus.equals("online", true) || mikrotikStatus.equals("QUEUE AKTIF", true)
+                                    val isStaticBadge = mikrotikStatus.equals("STATIC IP", true)
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(if (mikrotikStatus.equals("online", true)) Color(0xFF00FF00).copy(alpha = 0.2f) else if (mikrotikStatus.equals("disabled", true)) Color.Gray.copy(alpha = 0.2f) else Color.Red.copy(alpha = 0.2f))
+                                            .background(
+                                                when {
+                                                    isPositiveStatus -> Color(0xFF00FF00).copy(alpha = 0.2f)
+                                                    isStaticBadge -> Color(0xFFF59E0B).copy(alpha = 0.2f)
+                                                    mikrotikStatus.equals("disabled", true) -> Color.Gray.copy(alpha = 0.2f)
+                                                    else -> Color.Red.copy(alpha = 0.2f)
+                                                }
+                                            )
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
-                                        Text(mikrotikStatus.uppercase(), color = if (mikrotikStatus.equals("online", true)) Color.Green else if (mikrotikStatus.equals("disabled", true)) Color.LightGray else Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            mikrotikStatus.uppercase(),
+                                            color = when {
+                                                isPositiveStatus -> Color.Green
+                                                isStaticBadge -> Color(0xFFF59E0B)
+                                                mikrotikStatus.equals("disabled", true) -> Color.LightGray
+                                                else -> Color.Red
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }
@@ -1167,7 +1260,64 @@ fun CustomerDetailScreen(
                             DetailRow("Tgl Registrasi", customer?.registerDate?.takeIf { it.isNotBlank() } ?: "-")
                             HorizontalDivider(color = cardBorder, modifier = Modifier.padding(vertical = 8.dp))
                             DetailRow("Tgl Isolir", customer?.isolateDate?.takeIf { it.isNotBlank() } ?: "-")
+                            HorizontalDivider(color = cardBorder, modifier = Modifier.padding(vertical = 8.dp))
+                            DetailRow(
+                                "Titik Koordinat",
+                                if (!editLatitude.isBlank() && !editLongitude.isBlank()) "$editLatitude, $editLongitude" else "Belum diatur"
+                            )
                         }
+
+                        // Peta Lokasi & Titik Koordinat Pelanggan
+                        CustomerCoordinateMapCard(
+                            latitude = editLatitude,
+                            longitude = editLongitude,
+                            onCoordinatesChange = { lat, lng ->
+                                editLatitude = lat
+                                editLongitude = lng
+                            },
+                            isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+                            customerName = customer?.name ?: "Pelanggan",
+                            showSaveButton = true,
+                            isSaving = isSavingCoordinates,
+                            onSaveClick = {
+                                val cust = customer ?: return@CustomerCoordinateMapCard
+                                val latNum = editLatitude.trim().toDoubleOrNull()
+                                val lngNum = editLongitude.trim().toDoubleOrNull()
+                                if (latNum == null || lngNum == null) {
+                                    Toast.makeText(context, "Ketuk peta atau masukkan koordinat Latitude & Longitude yang valid", Toast.LENGTH_SHORT).show()
+                                    return@CustomerCoordinateMapCard
+                                }
+                                coroutineScope.launch {
+                                    isSavingCoordinates = true
+                                    try {
+                                        val latStr = editLatitude.trim()
+                                        val lngStr = editLongitude.trim()
+                                        ApiClient.apiService.updateMapCoordinates(
+                                            MapCoordinatesRequest(
+                                                entityType = "CUSTOMER",
+                                                id = cust.id,
+                                                latitude = latStr,
+                                                longitude = lngStr
+                                            )
+                                        )
+                                        customer = cust.copy(latitude = latStr, longitude = lngStr)
+                                        val custIdInt = cust.id.toIntOrNull()
+                                        if (custIdInt != null) {
+                                            val dao = com.example.ui.data.local.AppDatabase.getDatabase(context).pelangganDao()
+                                            val existingLocal = dao.getPelangganById(custIdInt)
+                                            if (existingLocal != null) {
+                                                dao.insert(existingLocal.copy(latitude = latStr, longitude = lngStr))
+                                            }
+                                        }
+                                        Toast.makeText(context, "Titik koordinat pelanggan berhasil disimpan!", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Gagal menyimpan koordinat: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isSavingCoordinates = false
+                                    }
+                                }
+                            }
+                        )
 
                         // Rincian Biaya
                         CardSection(title = "Rincian Biaya", cardBg = cardBg, cardBorder = cardBorder, textMain = textMain) {

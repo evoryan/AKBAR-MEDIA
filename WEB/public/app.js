@@ -853,7 +853,7 @@ function switchTab(tabId) {
     const allTabs = [
         'dashboard', 'tagihan', 'pelanggan', 'jaringan', 
         'inventaris', 'keuangan', 'gangguan', 'konfigurasi', 
-        'mikrotik-acs', 'cloud-network', 'map', 'cloud-topology',
+        'mikrotik-acs', 'queue', 'cloud-network', 'map', 'cloud-topology',
         'cloud-wifi', 'cloud-redaman', 'setting'
     ];
 
@@ -903,6 +903,12 @@ function switchTab(tabId) {
                 loadAcsDevices();
             }
         }
+    }
+
+    if (tabId === 'queue') {
+        initAndLoadQueueTab();
+    } else if (typeof stopQueueTrafficMonitor === 'function') {
+        stopQueueTrafficMonitor();
     }
 
     if (tabId === 'keuangan') {
@@ -1920,8 +1926,12 @@ function renderCustomersTable() {
         }
 
         const custSecret = c.pppoeSecret || c.pppoe_secret || c.username || '-';
+        const custConnType = String(c.connection_type || c.connectionType || 'PPPOE').toUpperCase();
+        const custStaticIp = String(c.static_ip || c.staticIp || '').trim();
+        const isStaticCust = custConnType === 'STATIC' || (Boolean(custStaticIp) && !(c.pppoeSecret || c.pppoe_secret));
         const custSn = c.sn_modem || c.snModem || c.serial_number || '';
         const custAddr = c.address || c.alamat || '-';
+        const hasCoords = Boolean(c.latitude && c.longitude && !isNaN(parseFloat(c.latitude)) && !isNaN(parseFloat(c.longitude)));
         const rawOdpId = c.odpId || c.odp_id;
         const rawOdpPort = c.odpPort || c.odp_port || '';
         const odpObj = rawOdpId ? (odpList || []).find(o => String(o.id) === String(rawOdpId)) : null;
@@ -1941,9 +1951,19 @@ function renderCustomersTable() {
                             ${c.id || '-'}
                         </div>
                         <div>
-                            <p class="font-bold text-white cursor-pointer hover:text-emerald-400 transition" onclick="openCustomerDetailModal(${c.id})">${c.name}</p>
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <p class="font-bold text-white cursor-pointer hover:text-emerald-400 transition" onclick="openCustomerDetailModal(${c.id})">${c.name}</p>
+                                ${isStaticCust
+                                    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">STATIC IP</span>`
+                                    : `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">PPPoE</span>`
+                                }
+                                ${hasCoords ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30" title="${c.latitude}, ${c.longitude}">📍 Map</span>` : ''}
+                            </div>
                             <p class="text-xs text-slate-400 font-mono">${c.phone || '-'}</p>
-                            <p class="text-[10px] text-slate-500 font-mono">PPPoE: ${custSecret}</p>
+                            ${isStaticCust
+                                ? `<p class="text-[10px] text-amber-400 font-mono">IP Static: ${custStaticIp || custSecret}</p>`
+                                : `<p class="text-[10px] text-slate-500 font-mono">PPPoE: ${custSecret}</p>`
+                            }
                             ${custSn ? `<p class="text-[10px] text-cyan-400 font-mono">SN: ${custSn}</p>` : ''}
                         </div>
                     </div>
@@ -2038,6 +2058,9 @@ async function openCustomerDetailModal(id) {
 
     const custAddr = c.address || c.alamat || '-';
     const custSecret = c.pppoeSecret || c.pppoe_secret || c.username || '-';
+    const custConnType = String(c.connection_type || c.connectionType || 'PPPOE').toUpperCase();
+    const custStaticIp = String(c.static_ip || c.staticIp || '').trim();
+    const isStaticCust = custConnType === 'STATIC' || (Boolean(custStaticIp) && !(c.pppoeSecret || c.pppoe_secret));
     const custSn = c.sn_modem || c.snModem || c.serial_number || c.sn || '';
     const rawOdpId = c.odpId || c.odp_id;
     const rawOdpPort = c.odpPort || c.odp_port || '-';
@@ -2049,7 +2072,27 @@ async function openCustomerDetailModal(id) {
     document.getElementById('det-cust-name').innerText = `#${c.id} • ${c.name}`;
     document.getElementById('det-cust-phone').innerText = `No WA/HP: ${c.phone || '-'}`;
     document.getElementById('det-cust-address').innerText = `Alamat: ${custAddr}`;
-    document.getElementById('det-cust-username').innerText = custSecret;
+
+    const connLabelEl = document.getElementById('det-cust-conn-label');
+    const connBadgeEl = document.getElementById('det-cust-conn-badge');
+    if (isStaticCust) {
+        if (connLabelEl) connLabelEl.innerText = 'Static IP / Queue:';
+        if (connBadgeEl) {
+            connBadgeEl.innerText = 'STATIC IP';
+            connBadgeEl.className = 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/15 text-amber-400 border border-amber-500/30';
+        }
+        document.getElementById('det-cust-username').innerText = custStaticIp
+            ? `${custStaticIp}${(c.username && c.username !== custStaticIp) ? ' (' + c.username + ')' : ''}`
+            : custSecret;
+    } else {
+        if (connLabelEl) connLabelEl.innerText = 'PPPoE Secret / Username:';
+        if (connBadgeEl) {
+            connBadgeEl.innerText = 'PPPoE';
+            connBadgeEl.className = 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30';
+        }
+        document.getElementById('det-cust-username').innerText = custSecret;
+    }
+
     const detSnEl = document.getElementById('det-cust-sn');
     if (detSnEl) detSnEl.innerText = custSn || '-';
     document.getElementById('det-cust-package').innerText = `${c.packageName || c.package_name || '-'} (${formatRupiah(getCustomerBillAmount(c))})`;
@@ -2151,61 +2194,132 @@ async function openCustomerDetailModal(id) {
         toggleCustomerAcsCard(false);
     }
 
+    window._currentDetailCustomer = c;
     openModal('modal-customer-detail');
     if (window.lucide) lucide.createIcons();
 
-    // 1. Mikrotik Secret Status Lookup
+    // Initialize interactive customer coordinate map inside detail modal
+    if (typeof initCustomerDetailMap === 'function') {
+        setTimeout(() => initCustomerDetailMap(c), 120);
+    }
+
+    // 1. Mikrotik Status Lookup (PPPoE Secret or Static IP Simple Queue)
+    const mktCardTitle = document.getElementById('det-mkt-card-title');
     const mktBadge = document.getElementById('det-mkt-status-badge');
     const mktRouter = document.getElementById('det-mkt-router-name');
+    const mktProfileLabel = document.getElementById('det-mkt-profile-label');
     const mktProfile = document.getElementById('det-mkt-profile');
+    const mktIpLabel = document.getElementById('det-mkt-ip-label');
     const mktIp = document.getElementById('det-mkt-ip');
+    const mktUptimeLabel = document.getElementById('det-mkt-uptime-label');
     const mktUptime = document.getElementById('det-mkt-uptime');
 
-    const secretKey = (c.pppoeSecret || c.pppoe_secret || c.username || '').toLowerCase().trim();
-    let areaSecrets = mikrotikSecretsList;
-    if (secretKey && c.area) {
-        const areaObj = (areasList || []).find(a => a.name === c.area);
+    if (isStaticCust) {
+        if (mktCardTitle) mktCardTitle.innerHTML = `<i data-lucide="sliders" class="w-4 h-4"></i> Status Simple Queue Mikrotik (Static IP)`;
+        if (mktProfileLabel) mktProfileLabel.innerText = 'Max Limit (↑ / ↓):';
+        if (mktIpLabel) mktIpLabel.innerText = 'Target IP / Queue:';
+        if (mktUptimeLabel) mktUptimeLabel.innerText = 'Rate / Total Traffic:';
+        if (window.lucide) lucide.createIcons();
+
+        const areaObj = (areasList || []).find(a => a.name === c.area) || (areasList || [])[0];
+        let matchedQueue = null;
         if (areaObj) {
             try {
-                const secRes = await fetch(`${API_BASE_URL}/api/mikrotik/secrets/${areaObj.id}`);
-                if (secRes.ok) {
-                    const fetched = await secRes.json();
-                    if (Array.isArray(fetched) && fetched.length > 0) areaSecrets = fetched;
+                const qRes = await fetch(`${API_BASE_URL}/api/mikrotik/queues/${areaObj.id}`);
+                if (qRes.ok) {
+                    const qList = await qRes.json();
+                    const cleanTargetIp = custStaticIp.split('/')[0].trim();
+                    const custUserKey = String(c.username || c.name || '').toLowerCase().trim();
+                    matchedQueue = (Array.isArray(qList) ? qList : []).find(q => {
+                        const qTargets = String(q.target || '').split(',').map(t => t.trim().split('/')[0].trim());
+                        const qName = String(q.name || '').toLowerCase().trim();
+                        if (cleanTargetIp && qTargets.includes(cleanTargetIp)) return true;
+                        if (custUserKey && qName === custUserKey) return true;
+                        return false;
+                    });
                 }
             } catch (_) {}
         }
-    }
-    let foundSecret = areaSecrets.find(s => (s.name || s.username || '').toLowerCase().trim() === secretKey);
 
-    if (foundSecret) {
-        if (mktBadge) {
-            const st = (foundSecret.status || '').toLowerCase();
-            const isDisabled = foundSecret.disabled || st === 'disabled';
-            const isOnline = foundSecret.isOnline || foundSecret.online || st === 'online';
-            mktBadge.innerText = isDisabled ? 'DISABLED' : (isOnline ? 'ONLINE' : 'OFFLINE');
-            mktBadge.className = isDisabled 
-                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                : isOnline 
-                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+        if (matchedQueue) {
+            const isDis = Boolean(matchedQueue.disabled);
+            const rawMax = String(matchedQueue.maxLimit || matchedQueue['max-limit'] || '');
+            const isThrottledIsolir = rawMax === '1k/1k' || rawMax === '1000/1000';
+            if (mktBadge) {
+                mktBadge.innerText = isDis ? 'QUEUE DISABLED' : (isThrottledIsolir ? 'TERISOLIR (1k/1k)' : 'QUEUE AKTIF');
+                mktBadge.className = isDis || isThrottledIsolir
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                    : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+            }
+            if (mktRouter) mktRouter.innerText = c.area || (areaObj ? areaObj.name : '-');
+            const upMax = typeof formatQueueLimitHelper === 'function' ? formatQueueLimitHelper(matchedQueue.uploadMaxLimit || rawMax.split('/')[0]) : (matchedQueue.uploadMaxLimit || '-');
+            const downMax = typeof formatQueueLimitHelper === 'function' ? formatQueueLimitHelper(matchedQueue.downloadMaxLimit || rawMax.split('/')[1]) : (matchedQueue.downloadMaxLimit || '-');
+            if (mktProfile) mktProfile.innerText = `↑ ${upMax} / ↓ ${downMax}`;
+            if (mktIp) mktIp.innerText = `${matchedQueue.target || custStaticIp} (${matchedQueue.name})`;
+            const bytesFormatted = typeof formatQueueBytes === 'function' ? formatQueueBytes(matchedQueue.bytes) : (matchedQueue.bytes || '-');
+            if (mktUptime) mktUptime.innerText = `${matchedQueue.rate || '0/0'} • ${bytesFormatted}`;
+        } else {
+            if (mktBadge) {
+                mktBadge.innerText = custStaticIp ? 'STATIC IP TERDAFTAR' : 'BELUM ADA IP';
+                mktBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30';
+            }
+            if (mktRouter) mktRouter.innerText = c.area || '-';
+            if (mktProfile) mktProfile.innerText = c.packageName || c.package_name || '-';
+            if (mktIp) mktIp.innerText = custStaticIp || '-';
+            if (mktUptime) mktUptime.innerText = 'Queue belum ditemukan di Router';
         }
-        if (mktRouter) mktRouter.innerText = c.area || foundSecret.areaName || '-';
-        if (mktProfile) mktProfile.innerText = foundSecret.profile || foundSecret.service || c.packageName || c.package_name || '-';
-        if (mktIp) mktIp.innerText = foundSecret.ipAddress || foundSecret.remoteAddress || foundSecret.address || '-';
-        if (mktUptime) mktUptime.innerText = foundSecret.uptime || (foundSecret.isOnline ? 'Aktif Terhubung' : '-');
     } else {
-        if (mktBadge) {
-            mktBadge.innerText = secretKey ? 'TIDAK TERKONEKSI' : 'BELUM ADA SECRET';
-            mktBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+        if (mktCardTitle) mktCardTitle.innerHTML = `<i data-lucide="router" class="w-4 h-4"></i> Status Sesi Mikrotik (PPPoE)`;
+        if (mktProfileLabel) mktProfileLabel.innerText = 'Profile / Limit:';
+        if (mktIpLabel) mktIpLabel.innerText = 'Local / Remote IP:';
+        if (mktUptimeLabel) mktUptimeLabel.innerText = 'Uptime Sesi:';
+        if (window.lucide) lucide.createIcons();
+
+        const secretKey = (c.pppoeSecret || c.pppoe_secret || c.username || '').toLowerCase().trim();
+        let areaSecrets = mikrotikSecretsList;
+        if (secretKey && c.area) {
+            const areaObj = (areasList || []).find(a => a.name === c.area);
+            if (areaObj) {
+                try {
+                    const secRes = await fetch(`${API_BASE_URL}/api/mikrotik/secrets/${areaObj.id}`);
+                    if (secRes.ok) {
+                        const fetched = await secRes.json();
+                        if (Array.isArray(fetched) && fetched.length > 0) areaSecrets = fetched;
+                    }
+                } catch (_) {}
+            }
         }
-        if (mktRouter) mktRouter.innerText = c.area || '-';
-        if (mktProfile) mktProfile.innerText = c.packageName || c.package_name || '-';
-        if (mktIp) mktIp.innerText = '-';
-        if (mktUptime) mktUptime.innerText = '-';
+        let foundSecret = areaSecrets.find(s => (s.name || s.username || '').toLowerCase().trim() === secretKey);
+
+        if (foundSecret) {
+            if (mktBadge) {
+                const st = (foundSecret.status || '').toLowerCase();
+                const isDisabled = foundSecret.disabled || st === 'disabled';
+                const isOnline = foundSecret.isOnline || foundSecret.online || st === 'online';
+                mktBadge.innerText = isDisabled ? 'DISABLED' : (isOnline ? 'ONLINE' : 'OFFLINE');
+                mktBadge.className = isDisabled 
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                    : isOnline 
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                    : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+            }
+            if (mktRouter) mktRouter.innerText = c.area || foundSecret.areaName || '-';
+            if (mktProfile) mktProfile.innerText = foundSecret.profile || foundSecret.service || c.packageName || c.package_name || '-';
+            if (mktIp) mktIp.innerText = foundSecret.ipAddress || foundSecret.remoteAddress || foundSecret.address || '-';
+            if (mktUptime) mktUptime.innerText = foundSecret.uptime || (foundSecret.isOnline ? 'Aktif Terhubung' : '-');
+        } else {
+            if (mktBadge) {
+                mktBadge.innerText = secretKey ? 'TIDAK TERKONEKSI' : 'BELUM ADA SECRET';
+                mktBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+            }
+            if (mktRouter) mktRouter.innerText = c.area || '-';
+            if (mktProfile) mktProfile.innerText = c.packageName || c.package_name || '-';
+            if (mktIp) mktIp.innerText = '-';
+            if (mktUptime) mktUptime.innerText = '-';
+        }
     }
 
     // 2. Extended GenieACS TR-069 Device Lookup
-    window._currentDetailCustomer = c;
     await populateCustomerDetailAcs(c, false);
 }
 
@@ -2702,6 +2816,18 @@ function openAddCustomerModal() {
 
     const snEl = document.getElementById('cust-snModem');
     if (snEl) snEl.value = '';
+    const staticIpEl = document.getElementById('cust-staticIp');
+    if (staticIpEl) staticIpEl.value = '';
+    const staticQEl = document.getElementById('cust-staticQueueName');
+    if (staticQEl) staticQEl.value = '';
+    const latEl = document.getElementById('cust-latitude');
+    if (latEl) latEl.value = '';
+    const lngEl = document.getElementById('cust-longitude');
+    if (lngEl) lngEl.value = '';
+    if (typeof setCustomerConnectionType === 'function') {
+        setCustomerConnectionType('PPPOE');
+    }
+
     const regEl = document.getElementById('cust-registerDate');
     if (regEl) regEl.value = '';
     const isoEl = document.getElementById('cust-isolateDate');
@@ -2720,6 +2846,9 @@ function openAddCustomerModal() {
     document.getElementById('cust-ppn').value = '0';
 
     openModal('modal-customer');
+    if (typeof initCustomerFormMap === 'function') {
+        setTimeout(() => initCustomerFormMap('', ''), 120);
+    }
 }
 
 async function editCustomer(id) {
@@ -2747,12 +2876,30 @@ async function editCustomer(id) {
     const snEl = document.getElementById('cust-snModem');
     if (snEl) snEl.value = c.sn_modem || c.snModem || c.serial_number || '';
 
+    const rawConnType = String(c.connection_type || c.connectionType || 'PPPOE').toUpperCase();
+    const rawStaticIp = String(c.static_ip || c.staticIp || '').trim();
+    const isStaticCust = rawConnType === 'STATIC' || (Boolean(rawStaticIp) && !(c.pppoeSecret || c.pppoe_secret));
+    if (typeof setCustomerConnectionType === 'function') {
+        setCustomerConnectionType(isStaticCust ? 'STATIC' : 'PPPOE');
+    }
+
     const userEl = document.getElementById('cust-username');
     if (userEl) {
-        userEl.value = c.pppoeSecret || c.pppoe_secret || c.username || '';
+        userEl.value = c.pppoeSecret || c.pppoe_secret || (!isStaticCust ? (c.username || '') : '');
         userEl.readOnly = false;
     }
     document.getElementById('cust-password').value = '';
+    const staticIpEl = document.getElementById('cust-staticIp');
+    if (staticIpEl) staticIpEl.value = rawStaticIp;
+    const staticQEl = document.getElementById('cust-staticQueueName');
+    if (staticQEl) staticQEl.value = isStaticCust ? (c.username || '') : '';
+
+    const latVal = String(c.latitude || '').trim();
+    const lngVal = String(c.longitude || '').trim();
+    const latEl = document.getElementById('cust-latitude');
+    if (latEl) latEl.value = latVal;
+    const lngEl = document.getElementById('cust-longitude');
+    if (lngEl) lngEl.value = lngVal;
 
     const pkgSel = document.getElementById('cust-packageName');
     const pkgVal = c.packageName || c.package_name || '';
@@ -2797,14 +2944,24 @@ async function editCustomer(id) {
     document.getElementById('cust-ppn').value = String(parseMoney(c.ppn || c.PPN));
 
     openModal('modal-customer');
+    if (typeof initCustomerFormMap === 'function') {
+        setTimeout(() => initCustomerFormMap(latVal, lngVal), 120);
+    }
 }
 
 async function saveCustomer(e) {
     e.preventDefault();
     const id = document.getElementById('cust-id').value;
     const nameVal = document.getElementById('cust-name').value.trim();
-    const secretVal = document.getElementById('cust-username').value.trim();
-    const effectiveUser = secretVal || nameVal.toLowerCase().replace(/\s+/g, '');
+    const connTypeVal = (document.getElementById('cust-connectionType')?.value || 'PPPOE').toUpperCase() === 'STATIC' ? 'STATIC' : 'PPPOE';
+    const staticIpVal = (document.getElementById('cust-staticIp')?.value || '').trim();
+    const staticQueueNameVal = (document.getElementById('cust-staticQueueName')?.value || '').trim();
+    const secretVal = connTypeVal === 'STATIC' ? '' : document.getElementById('cust-username').value.trim();
+    const effectiveUser = connTypeVal === 'STATIC'
+        ? (staticQueueNameVal || staticIpVal || nameVal.toLowerCase().replace(/\s+/g, ''))
+        : (secretVal || nameVal.toLowerCase().replace(/\s+/g, ''));
+    const latVal = (document.getElementById('cust-latitude')?.value || '').trim();
+    const lngVal = (document.getElementById('cust-longitude')?.value || '').trim();
     const addrVal = document.getElementById('cust-address').value.trim();
     const snVal = (document.getElementById('cust-snModem')?.value || '').trim();
     const pkgName = document.getElementById('cust-packageName').value;
@@ -2847,6 +3004,12 @@ async function saveCustomer(e) {
         pppoeSecret: secretVal,
         pppoe_secret: secretVal,
         pppoePassword: pppoePassVal,
+        connection_type: connTypeVal,
+        connectionType: connTypeVal,
+        static_ip: staticIpVal,
+        staticIp: staticIpVal,
+        latitude: latVal,
+        longitude: lngVal,
         packageName: pkgName,
         package_name: pkgName,
         price: formattedPrice,
@@ -9740,6 +9903,755 @@ window.openAddRadiusSecretModal = openAddRadiusSecretModal;
 window.radiusSecretAction = radiusSecretAction;
 window.syncCustomersToRadiusWeb = syncCustomersToRadiusWeb;
 window.loadCustomerSecretSuggestions = loadCustomerSecretSuggestions;
+
+// =========================================================================
+// 11. DUKUNGAN PELANGGAN NON-PPPOE (STATIC IP) & PETA KOORDINAT PELANGGAN
+// =========================================================================
+let _cachedCustomerStaticQueues = [];
+let _custFormLeafletMap = null;
+let _custFormLeafletMarker = null;
+let _custDetailLeafletMap = null;
+let _custDetailLeafletMarker = null;
+
+function setCustomerConnectionType(type) {
+    const mode = String(type || 'PPPOE').toUpperCase() === 'STATIC' ? 'STATIC' : 'PPPOE';
+    const hiddenEl = document.getElementById('cust-connectionType');
+    if (hiddenEl) hiddenEl.value = mode;
+
+    const btnPppoe = document.getElementById('btn-conn-type-pppoe');
+    const btnStatic = document.getElementById('btn-conn-type-static');
+    const boxPppoe = document.getElementById('cust-conn-pppoe-box');
+    const boxStatic = document.getElementById('cust-conn-static-box');
+
+    if (mode === 'STATIC') {
+        if (btnStatic) btnStatic.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition bg-amber-500/20 text-amber-300 border border-amber-500/30';
+        if (btnPppoe) btnPppoe.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+        if (boxPppoe) boxPppoe.classList.add('hidden');
+        if (boxStatic) boxStatic.classList.remove('hidden');
+    } else {
+        if (btnPppoe) btnPppoe.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30';
+        if (btnStatic) btnStatic.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+        if (boxPppoe) boxPppoe.classList.remove('hidden');
+        if (boxStatic) boxStatic.classList.add('hidden');
+    }
+}
+
+async function loadCustomerStaticQueueSuggestions() {
+    const datalist = document.getElementById('cust-static-queue-datalist');
+    if (!datalist) return;
+    try {
+        const areaName = document.getElementById('cust-area')?.value || '';
+        const matchedArea = (areasList || []).find(a => a.name === areaName) || (areasList || [])[0];
+        if (!matchedArea) {
+            showToast('Pilih Wilayah/Router terlebih dahulu.', 'warning');
+            return;
+        }
+        const res = await fetch(`${API_BASE_URL}/api/mikrotik/queues/${matchedArea.id}`);
+        if (res.ok) {
+            const list = await res.json();
+            _cachedCustomerStaticQueues = Array.isArray(list) ? list : [];
+            datalist.innerHTML = _cachedCustomerStaticQueues.map(q => {
+                const cleanTarget = String(q.target || '').split(',')[0].split('/')[0].trim() || q.name;
+                const upMax = formatQueueLimitHelper(q.uploadMaxLimit || String(q.maxLimit || '').split('/')[0]);
+                const downMax = formatQueueLimitHelper(q.downloadMaxLimit || String(q.maxLimit || '').split('/')[1]);
+                return `<option value="${radEscapeHtml(cleanTarget)}">${radEscapeHtml(q.name)} • ${radEscapeHtml(q.target || '')} (↑${upMax} / ↓${downMax})</option>`;
+            }).join('');
+            showToast(`Memuat ${_cachedCustomerStaticQueues.length} Simple Queue dari Router ${matchedArea.name}.`, 'success');
+        } else {
+            showToast('Gagal memuat daftar Simple Queue dari router.', 'error');
+        }
+    } catch (e) {
+        showToast('Gagal memuat Simple Queue.', 'error');
+    }
+}
+
+function onCustomerStaticIpInput() {
+    const val = (document.getElementById('cust-staticIp')?.value || '').trim();
+    if (!val || !_cachedCustomerStaticQueues.length) return;
+    const matched = _cachedCustomerStaticQueues.find(q => {
+        const cleanTarget = String(q.target || '').split(',')[0].split('/')[0].trim();
+        return cleanTarget === val || q.target === val || q.name === val;
+    });
+    if (matched) {
+        const qNameEl = document.getElementById('cust-staticQueueName');
+        if (qNameEl && !qNameEl.value.trim()) {
+            qNameEl.value = matched.name || '';
+        }
+    }
+}
+
+function getDefaultMapCenterForCustomer() {
+    // Use first customer or ODP with valid coordinates, or fallback to Sidoarjo/Surabaya (-7.4478, 112.7183)
+    const custWithCoords = (customersList || []).find(c => c.latitude && c.longitude && !isNaN(parseFloat(c.latitude)) && !isNaN(parseFloat(c.longitude)));
+    if (custWithCoords) {
+        return [parseFloat(custWithCoords.latitude), parseFloat(custWithCoords.longitude)];
+    }
+    const odpWithCoords = (typeof odpList !== 'undefined' ? odpList : []).find(o => o.latitude && o.longitude && !isNaN(parseFloat(o.latitude)) && !isNaN(parseFloat(o.longitude)));
+    if (odpWithCoords) {
+        return [parseFloat(odpWithCoords.latitude), parseFloat(odpWithCoords.longitude)];
+    }
+    return [-7.4478, 112.7183];
+}
+
+function initCustomerFormMap(latStr, lngStr) {
+    const container = document.getElementById('cust-form-map-canvas');
+    if (!container || typeof L === 'undefined') return;
+
+    const parsedLat = parseFloat(latStr);
+    const parsedLng = parseFloat(lngStr);
+    const hasValid = !isNaN(parsedLat) && !isNaN(parsedLng) && Math.abs(parsedLat) > 0.0001;
+    const center = hasValid ? [parsedLat, parsedLng] : getDefaultMapCenterForCustomer();
+
+    if (!_custFormLeafletMap) {
+        const googleHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom: 21, attribution: 'Google Hybrid' });
+        const googleRoad = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { maxZoom: 21, attribution: 'Google Maps' });
+
+        _custFormLeafletMap = L.map(container, {
+            center: center,
+            zoom: hasValid ? 18 : 14,
+            layers: [googleHybrid]
+        });
+        L.control.layers({ 'Satelit Hybrid': googleHybrid, 'Peta Jalan': googleRoad }).addTo(_custFormLeafletMap);
+
+        _custFormLeafletMap.on('click', (e) => {
+            const { lat, lng } = e.latlng;
+            setCustomerFormMapPin(lat, lng, false);
+        });
+    } else {
+        _custFormLeafletMap.invalidateSize();
+        _custFormLeafletMap.setView(center, hasValid ? 18 : 14);
+    }
+
+    setTimeout(() => {
+        if (_custFormLeafletMap) _custFormLeafletMap.invalidateSize();
+    }, 200);
+
+    if (hasValid) {
+        setCustomerFormMapPin(parsedLat, parsedLng, false);
+    } else if (_custFormLeafletMarker) {
+        _custFormLeafletMap.removeLayer(_custFormLeafletMarker);
+        _custFormLeafletMarker = null;
+    }
+}
+
+function setCustomerFormMapPin(lat, lng, panTo = true) {
+    const latFixed = Number(lat).toFixed(6);
+    const lngFixed = Number(lng).toFixed(6);
+    const latEl = document.getElementById('cust-latitude');
+    const lngEl = document.getElementById('cust-longitude');
+    if (latEl) latEl.value = latFixed;
+    if (lngEl) lngEl.value = lngFixed;
+
+    if (!_custFormLeafletMap || typeof L === 'undefined') return;
+    if (_custFormLeafletMarker) {
+        _custFormLeafletMarker.setLatLng([lat, lng]);
+    } else {
+        _custFormLeafletMarker = L.marker([lat, lng], { draggable: true }).addTo(_custFormLeafletMap);
+        _custFormLeafletMarker.on('dragend', (ev) => {
+            const pos = ev.target.getLatLng();
+            setCustomerFormMapPin(pos.lat, pos.lng, false);
+        });
+    }
+    if (panTo) {
+        _custFormLeafletMap.setView([lat, lng], Math.max(_custFormLeafletMap.getZoom(), 17));
+    }
+}
+
+function syncCustomerFormMapFromInputs() {
+    const lat = parseFloat(document.getElementById('cust-latitude')?.value || '');
+    const lng = parseFloat(document.getElementById('cust-longitude')?.value || '');
+    if (!isNaN(lat) && !isNaN(lng) && _custFormLeafletMap) {
+        if (_custFormLeafletMarker) {
+            _custFormLeafletMarker.setLatLng([lat, lng]);
+        } else {
+            _custFormLeafletMarker = L.marker([lat, lng], { draggable: true }).addTo(_custFormLeafletMap);
+            _custFormLeafletMarker.on('dragend', (ev) => {
+                const pos = ev.target.getLatLng();
+                setCustomerFormMapPin(pos.lat, pos.lng, false);
+            });
+        }
+        _custFormLeafletMap.setView([lat, lng], 18);
+    }
+}
+
+function clearCustomerFormCoordinates() {
+    const latEl = document.getElementById('cust-latitude');
+    const lngEl = document.getElementById('cust-longitude');
+    if (latEl) latEl.value = '';
+    if (lngEl) lngEl.value = '';
+    if (_custFormLeafletMap && _custFormLeafletMarker) {
+        _custFormLeafletMap.removeLayer(_custFormLeafletMarker);
+        _custFormLeafletMarker = null;
+    }
+}
+
+function useGpsForCustomerFormMap() {
+    if (!navigator.geolocation) {
+        showToast('Browser tidak mendukung fitur Geolocation GPS.', 'error');
+        return;
+    }
+    showToast('Mengambil titik GPS lokasi saat ini...', 'info');
+    navigator.geolocation.getCurrentPosition(
+        (pos) => {
+            setCustomerFormMapPin(pos.coords.latitude, pos.coords.longitude, true);
+            showToast('Titik koordinat GPS berhasil diterapkan!', 'success');
+        },
+        (err) => {
+            showToast('Gagal mendapatkan GPS: ' + (err.message || 'Izin lokasi ditolak'), 'error');
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+    );
+}
+
+function initCustomerDetailMap(customer) {
+    const container = document.getElementById('det-cust-map-canvas');
+    if (!container || typeof L === 'undefined' || !customer) return;
+
+    const latStr = String(customer.latitude || '').trim();
+    const lngStr = String(customer.longitude || '').trim();
+    const parsedLat = parseFloat(latStr);
+    const parsedLng = parseFloat(lngStr);
+    const hasValid = !isNaN(parsedLat) && !isNaN(parsedLng) && Math.abs(parsedLat) > 0.0001;
+
+    const latInput = document.getElementById('det-cust-lat-input');
+    const lngInput = document.getElementById('det-cust-lng-input');
+    if (latInput) latInput.value = hasValid ? parsedLat.toFixed(6) : '';
+    if (lngInput) lngInput.value = hasValid ? parsedLng.toFixed(6) : '';
+
+    updateCustomerDetailCoordinateBadge(hasValid ? parsedLat.toFixed(6) : '', hasValid ? parsedLng.toFixed(6) : '');
+
+    const center = hasValid ? [parsedLat, parsedLng] : getDefaultMapCenterForCustomer();
+
+    if (!_custDetailLeafletMap) {
+        const googleHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom: 21, attribution: 'Google Hybrid' });
+        const googleRoad = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { maxZoom: 21, attribution: 'Google Maps' });
+
+        _custDetailLeafletMap = L.map(container, {
+            center: center,
+            zoom: hasValid ? 18 : 14,
+            layers: [googleHybrid]
+        });
+        L.control.layers({ 'Satelit Hybrid': googleHybrid, 'Peta Jalan': googleRoad }).addTo(_custDetailLeafletMap);
+
+        _custDetailLeafletMap.on('click', (e) => {
+            const { lat, lng } = e.latlng;
+            setCustomerDetailMapPin(lat, lng, false);
+        });
+    } else {
+        _custDetailLeafletMap.invalidateSize();
+        _custDetailLeafletMap.setView(center, hasValid ? 18 : 14);
+    }
+
+    setTimeout(() => {
+        if (_custDetailLeafletMap) _custDetailLeafletMap.invalidateSize();
+    }, 200);
+
+    if (hasValid) {
+        setCustomerDetailMapPin(parsedLat, parsedLng, false);
+    } else if (_custDetailLeafletMarker) {
+        _custDetailLeafletMap.removeLayer(_custDetailLeafletMarker);
+        _custDetailLeafletMarker = null;
+    }
+}
+
+function updateCustomerDetailCoordinateBadge(latStr, lngStr) {
+    const badgeEl = document.getElementById('det-cust-coords-badge');
+    const gmapsEl = document.getElementById('det-cust-gmaps-link');
+    if (latStr && lngStr) {
+        if (badgeEl) {
+            badgeEl.innerText = `${latStr}, ${lngStr}`;
+            badgeEl.className = 'px-2 py-0.5 rounded-md text-[10px] font-mono bg-indigo-500/20 text-indigo-300 border border-indigo-500/30';
+        }
+        if (gmapsEl) {
+            gmapsEl.href = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lngStr)}`;
+            gmapsEl.classList.remove('hidden');
+        }
+    } else {
+        if (badgeEl) {
+            badgeEl.innerText = 'Belum diset';
+            badgeEl.className = 'px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+        }
+        if (gmapsEl) gmapsEl.classList.add('hidden');
+    }
+}
+
+function setCustomerDetailMapPin(lat, lng, panTo = true) {
+    const latFixed = Number(lat).toFixed(6);
+    const lngFixed = Number(lng).toFixed(6);
+    const latInput = document.getElementById('det-cust-lat-input');
+    const lngInput = document.getElementById('det-cust-lng-input');
+    if (latInput) latInput.value = latFixed;
+    if (lngInput) lngInput.value = lngFixed;
+    updateCustomerDetailCoordinateBadge(latFixed, lngFixed);
+
+    if (!_custDetailLeafletMap || typeof L === 'undefined') return;
+    if (_custDetailLeafletMarker) {
+        _custDetailLeafletMarker.setLatLng([lat, lng]);
+    } else {
+        _custDetailLeafletMarker = L.marker([lat, lng], { draggable: true }).addTo(_custDetailLeafletMap);
+        _custDetailLeafletMarker.on('dragend', (ev) => {
+            const pos = ev.target.getLatLng();
+            setCustomerDetailMapPin(pos.lat, pos.lng, false);
+        });
+    }
+    if (panTo) {
+        _custDetailLeafletMap.setView([lat, lng], Math.max(_custDetailLeafletMap.getZoom(), 17));
+    }
+}
+
+function useGpsForCustomerDetailMap() {
+    if (!navigator.geolocation) {
+        showToast('Browser tidak mendukung Geolocation GPS.', 'error');
+        return;
+    }
+    navigator.geolocation.getCurrentPosition(
+        (pos) => {
+            setCustomerDetailMapPin(pos.coords.latitude, pos.coords.longitude, true);
+            showToast('Titik GPS siap, klik "Simpan Titik" untuk menyimpan.', 'info');
+        },
+        (err) => {
+            showToast('Gagal mendapatkan GPS: ' + (err.message || 'Izin ditolak'), 'error');
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+    );
+}
+
+async function saveCustomerDetailCoordinates() {
+    const c = window._currentDetailCustomer;
+    if (!c) return;
+    const latVal = (document.getElementById('det-cust-lat-input')?.value || '').trim();
+    const lngVal = (document.getElementById('det-cust-lng-input')?.value || '').trim();
+    if (!latVal || !lngVal || isNaN(parseFloat(latVal)) || isNaN(parseFloat(lngVal))) {
+        showToast('Klik peta atau isi Latitude & Longitude yang valid terlebih dahulu.', 'warning');
+        return;
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/map/coordinates`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                entityType: 'CUSTOMER',
+                id: String(c.id),
+                latitude: latVal,
+                longitude: lngVal
+            })
+        });
+        if (res.ok) {
+            c.latitude = latVal;
+            c.longitude = lngVal;
+            updateCustomerDetailCoordinateBadge(latVal, lngVal);
+            renderCustomersTable();
+            showToast(`Titik koordinat ${c.name} berhasil disimpan!`, 'success');
+        } else {
+            showToast('Gagal menyimpan titik koordinat pelanggan.', 'error');
+        }
+    } catch (e) {
+        showToast('Gagal menghubungi server.', 'error');
+    }
+}
+
+// =========================================================================
+// 12. MENU MIKROTIK QUEUE (BANDWIDTH MANAGEMENT & REALTIME TRAFFIC)
+// =========================================================================
+let mikrotikQueuesList = [];
+let activeQueueAreaId = '';
+let queueStatusFilter = 'ALL';
+let expandedQueueCardId = null;
+let queueMonitorInterval = null;
+let activeMonitoredQueue = null;
+let queueTrafficHistory = [];
+
+function formatQueueLimitHelper(rawVal) {
+    if (!rawVal) return 'Unlimited';
+    const trimmed = String(rawVal).trim();
+    if (!trimmed || trimmed === '0' || trimmed === '0/0' || trimmed === '-') return 'Unlimited';
+    const num = Number(trimmed);
+    if (!isNaN(num) && num > 0) {
+        if (num >= 1000000000) return `${(num / 1000000000).toFixed(num % 1000000000 === 0 ? 0 : 1)}G`;
+        if (num >= 1000000) return `${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}M`;
+        if (num >= 1000) return `${(num / 1000).toFixed(num % 1000 === 0 ? 0 : 1)}k`;
+        return `${num}bps`;
+    }
+    return trimmed;
+}
+
+function formatQueueBytes(rawBytes) {
+    if (!rawBytes || rawBytes === '0/0' || rawBytes === '-') return '↑ 0 B / ↓ 0 B';
+    const formatOne = (bStr) => {
+        const b = parseFloat(bStr) || 0;
+        if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
+        if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+        if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+        return `${Math.round(b)} B`;
+    };
+    const parts = String(rawBytes).split('/');
+    if (parts.length === 2) {
+        return `↑ ${formatOne(parts[0])} / ↓ ${formatOne(parts[1])}`;
+    }
+    return formatOne(rawBytes);
+}
+
+function formatQueueRateBps(bps) {
+    const v = Number(bps) || 0;
+    if (v >= 1000000000) return `${(v / 1000000000).toFixed(2)} Gbps`;
+    if (v >= 1000000) return `${(v / 1000000).toFixed(2)} Mbps`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)} Kbps`;
+    return `${Math.round(v)} bps`;
+}
+
+async function initAndLoadQueueTab() {
+    const sel = document.getElementById('queue-area-select');
+    if (!sel) return;
+
+    if (!Array.isArray(areasList) || areasList.length === 0) {
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/areas`);
+            if (res.ok) areasList = await res.json();
+        } catch (_) {}
+    }
+
+    if (areasList && areasList.length > 0) {
+        sel.innerHTML = areasList.map(a =>
+            `<option value="${a.id}">${radEscapeHtml(a.name)} (${radEscapeHtml(a.routerIp || '-')})</option>`
+        ).join('');
+        if (!activeQueueAreaId || !areasList.some(a => String(a.id) === String(activeQueueAreaId))) {
+            activeQueueAreaId = String(areasList[0].id);
+        }
+        sel.value = activeQueueAreaId;
+        await loadMikrotikQueues(false);
+    } else {
+        sel.innerHTML = `<option value="">Belum ada Router Area</option>`;
+    }
+}
+
+async function onQueueAreaChanged() {
+    const sel = document.getElementById('queue-area-select');
+    if (!sel) return;
+    activeQueueAreaId = sel.value;
+    stopQueueTrafficMonitor();
+    await loadMikrotikQueues(true);
+}
+
+async function loadMikrotikQueues(showNotification = false) {
+    const sel = document.getElementById('queue-area-select');
+    const areaId = (sel && sel.value) ? sel.value : activeQueueAreaId;
+    const grid = document.getElementById('queue-cards-grid');
+    if (!areaId) {
+        if (grid) {
+            grid.innerHTML = `<div class="col-span-full bg-[#151c2c] border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">Pilih Router Area terlebih dahulu.</div>`;
+        }
+        return;
+    }
+
+    if (grid && mikrotikQueuesList.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-[#151c2c] border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">Memuat data Simple Queue dari MikroTik...</div>`;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/mikrotik/queues/${encodeURIComponent(areaId)}`);
+        if (res.ok) {
+            const data = await res.json();
+            mikrotikQueuesList = Array.isArray(data) ? data : [];
+            renderMikrotikQueues();
+            if (showNotification) {
+                showToast(`Berhasil memuat ${mikrotikQueuesList.length} Simple Queue.`, 'success');
+            }
+        } else {
+            const err = await res.json().catch(() => ({}));
+            if (grid) {
+                grid.innerHTML = `<div class="col-span-full bg-[#151c2c] border border-rose-500/30 rounded-2xl p-8 text-center text-rose-400 text-sm">Gagal memuat Simple Queue: ${radEscapeHtml(err.error || 'Router tidak merespon')}</div>`;
+            }
+        }
+    } catch (e) {
+        if (grid) {
+            grid.innerHTML = `<div class="col-span-full bg-[#151c2c] border border-rose-500/30 rounded-2xl p-8 text-center text-rose-400 text-sm">Koneksi ke server gagal saat memuat Queue.</div>`;
+        }
+    }
+}
+
+function setQueueStatusFilter(filter) {
+    queueStatusFilter = filter || 'ALL';
+    ['ALL', 'ACTIVE', 'DISABLED'].forEach(f => {
+        const btn = document.getElementById(`btn-queue-filter-${f}`);
+        if (btn) {
+            btn.className = (f === queueStatusFilter)
+                ? 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 transition'
+                : 'px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition';
+        }
+    });
+    renderMikrotikQueues();
+}
+
+function toggleQueueCardDetail(qId) {
+    expandedQueueCardId = (expandedQueueCardId === qId) ? null : qId;
+    renderMikrotikQueues();
+}
+
+function renderMikrotikQueues() {
+    const totalCount = mikrotikQueuesList.length;
+    const activeCount = mikrotikQueuesList.filter(q => !q.disabled).length;
+    const disabledCount = mikrotikQueuesList.filter(q => Boolean(q.disabled)).length;
+
+    const totalEl = document.getElementById('queue-stat-total');
+    const activeEl = document.getElementById('queue-stat-active');
+    const disabledEl = document.getElementById('queue-stat-disabled');
+    if (totalEl) totalEl.innerText = String(totalCount);
+    if (activeEl) activeEl.innerText = String(activeCount);
+    if (disabledEl) disabledEl.innerText = String(disabledCount);
+
+    const searchQ = (document.getElementById('queue-search-input')?.value || '').toLowerCase().trim();
+    const filtered = mikrotikQueuesList.filter(q => {
+        if (queueStatusFilter === 'ACTIVE' && q.disabled) return false;
+        if (queueStatusFilter === 'DISABLED' && !q.disabled) return false;
+        if (searchQ) {
+            const nameMatch = String(q.name || '').toLowerCase().includes(searchQ);
+            const targetMatch = String(q.target || '').toLowerCase().includes(searchQ);
+            const commentMatch = String(q.comment || '').toLowerCase().includes(searchQ);
+            return nameMatch || targetMatch || commentMatch;
+        }
+        return true;
+    });
+
+    const grid = document.getElementById('queue-cards-grid');
+    if (!grid) return;
+
+    if (filtered.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-[#151c2c] border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">Tidak ada Simple Queue yang cocok dengan filter pencarian.</div>`;
+        return;
+    }
+
+    grid.innerHTML = filtered.map((q, idx) => {
+        const qKey = String(q.id || q.name || idx);
+        const isDis = Boolean(q.disabled);
+        const rawMax = String(q.maxLimit || q['max-limit'] || '');
+        const upMax = formatQueueLimitHelper(q.uploadMaxLimit || rawMax.split('/')[0]);
+        const downMax = formatQueueLimitHelper(q.downloadMaxLimit || rawMax.split('/')[1]);
+        const isExpanded = expandedQueueCardId === qKey;
+        const isMonitored = activeMonitoredQueue && activeMonitoredQueue.name === q.name;
+        const limitAtFmt = q.limitAt && q.limitAt !== '0/0'
+            ? `${formatQueueLimitHelper(String(q.limitAt).split('/')[0])} / ${formatQueueLimitHelper(String(q.limitAt).split('/')[1])}`
+            : '-';
+
+        return `
+            <div class="bg-[#151c2c] border ${isMonitored ? 'border-cyan-500/60 shadow-lg shadow-cyan-500/5' : (isDis ? 'border-rose-500/25 opacity-80' : 'border-slate-800 hover:border-slate-700')} rounded-2xl p-4 flex flex-col gap-3 transition">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="w-10 h-10 rounded-xl ${isDis ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30' : 'bg-indigo-500/15 text-indigo-400 border border-indigo-500/30'} flex items-center justify-center shrink-0">
+                            <i data-lucide="sliders" class="w-5 h-5"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <h4 class="font-bold text-white text-sm truncate">${radEscapeHtml(q.name || '-')}</h4>
+                                <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${isDis ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}">
+                                    ${isDis ? 'DISABLED' : 'AKTIF'}
+                                </span>
+                            </div>
+                            <p class="text-xs font-mono text-slate-400 truncate mt-0.5">Target: ${radEscapeHtml(q.target || '-')}</p>
+                            ${q.comment ? `<p class="text-[11px] text-amber-400/90 truncate mt-0.5">${radEscapeHtml(q.comment)}</p>` : ''}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Upload Max & Download Max Badges (Mirrored from Android QueueScreen) -->
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div class="bg-amber-500/10 border border-amber-500/25 rounded-xl p-2.5 flex items-center gap-2">
+                        <div class="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center font-extrabold text-xs shrink-0">↑</div>
+                        <div class="min-w-0">
+                            <span class="text-[10px] font-semibold text-slate-400 block">Upload Max</span>
+                            <span class="text-xs font-black text-amber-400 truncate block">${radEscapeHtml(upMax)}</span>
+                        </div>
+                    </div>
+                    <div class="bg-cyan-500/10 border border-cyan-500/25 rounded-xl p-2.5 flex items-center gap-2">
+                        <div class="w-7 h-7 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center font-extrabold text-xs shrink-0">↓</div>
+                        <div class="min-w-0">
+                            <span class="text-[10px] font-semibold text-slate-400 block">Download Max</span>
+                            <span class="text-xs font-black text-cyan-400 truncate block">${radEscapeHtml(downMax)}</span>
+                        </div>
+                    </div>
+                </div>
+
+                ${isExpanded ? `
+                <div class="pt-2.5 border-t border-slate-800/80 flex flex-col gap-1.5 text-[11px]">
+                    <div class="flex justify-between">
+                        <span class="text-slate-400">Current Rate (Up/Down)</span>
+                        <span class="font-mono font-bold text-slate-200">${radEscapeHtml(q.rate && q.rate !== '0/0' ? q.rate : 'Idle (0 bps)')}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span class="text-slate-400">Limit At (CIR)</span>
+                        <span class="font-mono font-semibold text-slate-300">${radEscapeHtml(limitAtFmt)}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span class="text-slate-400">Total Traffic (Bytes)</span>
+                        <span class="font-mono font-semibold text-emerald-400">${radEscapeHtml(formatQueueBytes(q.bytes))}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span class="text-slate-400">Packets / Priority</span>
+                        <span class="font-mono text-slate-300">${radEscapeHtml(q.packets || '0/0')} • Prio ${radEscapeHtml(q.priority || '8/8')}</span>
+                    </div>
+                    ${q.parent && q.parent !== 'none' ? `
+                    <div class="flex justify-between">
+                        <span class="text-slate-400">Parent Queue</span>
+                        <span class="font-semibold text-indigo-300">${radEscapeHtml(q.parent)}</span>
+                    </div>` : ''}
+                </div>
+                ` : ''}
+
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/60">
+                    <button type="button" onclick="toggleQueueCardDetail('${qKey.replace(/'/g, "\\'")}')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-[11px] font-semibold transition">
+                        ${isExpanded ? 'Sembunyikan Rincian' : 'Rincian Queue'}
+                    </button>
+                    <button type="button" onclick="startQueueTrafficMonitor('${qKey.replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg ${isMonitored ? 'bg-cyan-500 text-slate-950 font-extrabold' : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-bold'} text-[11px] transition flex items-center gap-1.5">
+                        <i data-lucide="activity" class="w-3.5 h-3.5"></i> ${isMonitored ? 'Monitoring Aktif' : 'Monitor Traffic'}
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    if (window.lucide) lucide.createIcons();
+}
+
+function startQueueTrafficMonitor(qKey) {
+    const q = mikrotikQueuesList.find((item, idx) => String(item.id || item.name || idx) === String(qKey));
+    if (!q) return;
+
+    stopQueueTrafficMonitor();
+    activeMonitoredQueue = q;
+    queueTrafficHistory = [];
+
+    const card = document.getElementById('queue-live-monitor-card');
+    if (card) {
+        card.classList.remove('hidden');
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    const rawMax = String(q.maxLimit || q['max-limit'] || '');
+    const upMax = formatQueueLimitHelper(q.uploadMaxLimit || rawMax.split('/')[0]);
+    const downMax = formatQueueLimitHelper(q.downloadMaxLimit || rawMax.split('/')[1]);
+
+    const nameEl = document.getElementById('queue-mon-name');
+    const targetEl = document.getElementById('queue-mon-target');
+    const maxUpEl = document.getElementById('queue-mon-max-up');
+    const maxDownEl = document.getElementById('queue-mon-max-down');
+    if (nameEl) nameEl.innerText = q.name || '-';
+    if (targetEl) targetEl.innerText = q.target || '-';
+    if (maxUpEl) maxUpEl.innerText = `Max Limit: ${upMax}`;
+    if (maxDownEl) maxDownEl.innerText = `Max Limit: ${downMax}`;
+
+    renderMikrotikQueues();
+    pollQueueTrafficOnce();
+    queueMonitorInterval = setInterval(pollQueueTrafficOnce, 1200);
+}
+
+function stopQueueTrafficMonitor() {
+    if (queueMonitorInterval) {
+        clearInterval(queueMonitorInterval);
+        queueMonitorInterval = null;
+    }
+    activeMonitoredQueue = null;
+    const card = document.getElementById('queue-live-monitor-card');
+    if (card) card.classList.add('hidden');
+    if (currentTab === 'queue') {
+        renderMikrotikQueues();
+    }
+}
+
+async function pollQueueTrafficOnce() {
+    if (!activeMonitoredQueue || currentTab !== 'queue') return;
+    const sel = document.getElementById('queue-area-select');
+    const areaId = (sel && sel.value) ? sel.value : activeQueueAreaId;
+    if (!areaId) return;
+
+    try {
+        const url = `${API_BASE_URL}/api/mikrotik/queue-traffic/${encodeURIComponent(areaId)}?name=${encodeURIComponent(activeMonitoredQueue.name || '')}&target=${encodeURIComponent(activeMonitoredQueue.target || '')}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const arr = await res.json();
+        const sample = Array.isArray(arr) && arr[0] ? arr[0] : {};
+        const txBps = Number(sample.upload ?? sample.tx ?? sample['tx-bits-per-second'] ?? 0) || 0;
+        const rxBps = Number(sample.download ?? sample.rx ?? sample['rx-bits-per-second'] ?? 0) || 0;
+
+        const txEl = document.getElementById('queue-mon-tx');
+        const rxEl = document.getElementById('queue-mon-rx');
+        if (txEl) txEl.innerText = formatQueueRateBps(txBps);
+        if (rxEl) rxEl.innerText = formatQueueRateBps(rxBps);
+
+        queueTrafficHistory.push({ tx: txBps, rx: rxBps });
+        if (queueTrafficHistory.length > 30) queueTrafficHistory.shift();
+        drawQueueTrafficCanvas();
+    } catch (_) {}
+}
+
+function drawQueueTrafficCanvas() {
+    const canvas = document.getElementById('queue-traffic-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const width = canvas.clientWidth || 480;
+    const height = canvas.clientHeight || 125;
+    canvas.width = width;
+    canvas.height = height;
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Subtle grid lines
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+        const y = (height / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+    }
+
+    if (queueTrafficHistory.length < 2) return;
+    let maxVal = 100000; // minimum scale 100 Kbps
+    queueTrafficHistory.forEach(p => {
+        if (p.tx > maxVal) maxVal = p.tx;
+        if (p.rx > maxVal) maxVal = p.rx;
+    });
+    maxVal *= 1.15;
+
+    const drawSeries = (key, strokeColor, fillColor) => {
+        ctx.beginPath();
+        queueTrafficHistory.forEach((pt, idx) => {
+            const x = (idx / Math.max(1, queueTrafficHistory.length - 1)) * width;
+            const y = height - Math.min(height - 6, (pt[key] / maxVal) * (height - 12)) - 4;
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        ctx.lineTo(width, height);
+        ctx.lineTo(0, height);
+        ctx.closePath();
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+    };
+
+    drawSeries('rx', '#22d3ee', 'rgba(34, 211, 238, 0.14)');
+    drawSeries('tx', '#fbbf24', 'rgba(251, 191, 36, 0.14)');
+}
+
+window.setCustomerConnectionType = setCustomerConnectionType;
+window.loadCustomerStaticQueueSuggestions = loadCustomerStaticQueueSuggestions;
+window.onCustomerStaticIpInput = onCustomerStaticIpInput;
+window.syncCustomerFormMapFromInputs = syncCustomerFormMapFromInputs;
+window.clearCustomerFormCoordinates = clearCustomerFormCoordinates;
+window.useGpsForCustomerFormMap = useGpsForCustomerFormMap;
+window.useGpsForCustomerDetailMap = useGpsForCustomerDetailMap;
+window.saveCustomerDetailCoordinates = saveCustomerDetailCoordinates;
+window.initAndLoadQueueTab = initAndLoadQueueTab;
+window.onQueueAreaChanged = onQueueAreaChanged;
+window.loadMikrotikQueues = loadMikrotikQueues;
+window.setQueueStatusFilter = setQueueStatusFilter;
+window.renderMikrotikQueues = renderMikrotikQueues;
+window.toggleQueueCardDetail = toggleQueueCardDetail;
+window.startQueueTrafficMonitor = startQueueTrafficMonitor;
+window.stopQueueTrafficMonitor = stopQueueTrafficMonitor;
+
 
 
 

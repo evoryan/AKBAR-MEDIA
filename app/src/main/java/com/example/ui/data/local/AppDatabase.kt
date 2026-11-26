@@ -27,7 +27,11 @@ data class PelangganEntity(
     val additionalCost2: String? = null,
     val additionalCostDesc1: String? = null,
     val additionalCostDesc2: String? = null,
-    val sn_modem: String? = null
+    val sn_modem: String? = null,
+    val latitude: String? = null,
+    val longitude: String? = null,
+    val connection_type: String? = "PPPOE",
+    val static_ip: String? = null
 ) {
     fun getTotalBillAmount(): Long {
         val base = com.example.ui.util.InvoiceGenerator.parseInvoiceAmount(price)
@@ -70,7 +74,11 @@ data class PelangganEntity(
             pppoeSecret = pppoe_secret,
             odpId = odp_id?.toString(),
             odpPort = odp_port,
-            snModem = sn_modem
+            snModem = sn_modem,
+            latitude = latitude,
+            longitude = longitude,
+            connectionType = connection_type,
+            staticIp = static_ip
         )
     }
 }
@@ -190,7 +198,7 @@ interface GangguanDao {
     suspend fun deleteAll()
 }
 
-@Database(entities = [PelangganEntity::class, TagihanEntity::class, StatusRouterTerakhirEntity::class, GangguanEntity::class], version = 5, exportSchema = false)
+@Database(entities = [PelangganEntity::class, TagihanEntity::class, StatusRouterTerakhirEntity::class, GangguanEntity::class], version = 6, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun pelangganDao(): PelangganDao
     abstract fun tagihanDao(): TagihanDao

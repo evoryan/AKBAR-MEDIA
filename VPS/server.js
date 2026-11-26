@@ -197,6 +197,11 @@ async function isolateCustomerInMikrotik(pool, customerId) {
         }
     }
 
+    const rawConnType = String(customer.connection_type || customer.connectionType || '').trim().toUpperCase();
+    const rawStaticIp = String(customer.static_ip || customer.staticIp || '').trim();
+    const cleanStaticIp = rawStaticIp.split('/')[0].trim();
+    const isStaticMode = rawConnType === 'STATIC' || (Boolean(cleanStaticIp) && !customer.pppoe_secret && !customer.pppoeSecret);
+
     let secretDisabled = false;
     let activeKicked = false;
     let matchedSecretName = null;
@@ -204,14 +209,16 @@ async function isolateCustomerInMikrotik(pool, customerId) {
     let radiusDisabled = false;
     let radiusCoaAck = false;
     let radiusError = null;
+    let staticQueueIsolated = false;
+    let staticAddressListAdded = false;
 
-    // 1. Cek apakah RADIUS aktif -> disable secret di FreeRADIUS & kirim CoA Disconnect
+    // 1. Cek apakah RADIUS aktif -> disable secret di FreeRADIUS & kirim CoA Disconnect (khusus PPPoE)
     let radiusCfg = null;
     try {
         radiusCfg = await radiusService.getRadiusConfig(pool);
     } catch (_) {}
-    const useRadius = Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
-    const useMikrotik = !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
+    const useRadius = !isStaticMode && Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
+    const useMikrotik = isStaticMode || !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
 
     if (useRadius) {
         for (const name of candidateNames) {
@@ -233,47 +240,99 @@ async function isolateCustomerInMikrotik(pool, customerId) {
         }
     }
 
-    // 2. Jalankan isolir di Mikrotik (atau kick sesi aktif Mikrotik jika CoA belum ACK)
+    // 2. Jalankan isolir di Mikrotik (PPPoE Secret atau Static IP / Simple Queue)
     if (useMikrotik || (useRadius && !radiusCoaAck)) {
         for (const area of candidateAreas) {
             try {
                 await runWithMikrotik(area, async (api) => {
-                    const secretMenu = api.menu('/ppp/secret');
-                    for (const name of candidateNames) {
-                        if (useMikrotik) {
-                            const secrets = await secretMenu.where('name', name).get();
-                            if (secrets && secrets.length > 0) {
-                                const sId = secrets[0]['.id'] || secrets[0]['id'];
-                                await secretMenu.set({ disabled: 'yes' }, sId);
+                    if (isStaticMode) {
+                        // A. Isolir Static IP via Firewall Address-List (list=ISOLIR)
+                        if (cleanStaticIp) {
+                            try {
+                                const addrListMenu = api.menu('/ip/firewall/address-list');
+                                const existingAddr = await addrListMenu.where('list', 'ISOLIR').where('address', cleanStaticIp).get().catch(() => []);
+                                if (!existingAddr || existingAddr.length === 0) {
+                                    await addrListMenu.add({
+                                        list: 'ISOLIR',
+                                        address: cleanStaticIp,
+                                        comment: `ISOLIR Static IP: ${customer.name || cleanStaticIp}`
+                                    });
+                                }
+                                staticAddressListAdded = true;
                                 secretDisabled = true;
-                                matchedSecretName = name;
-                                console.log(`[ISOLIR] Secret "${name}" berhasil di-disable pada Mikrotik area "${area.name || area.id}"`);
+                                matchedSecretName = cleanStaticIp;
+                            } catch (alErr) {
+                                console.warn('[ISOLIR][STATIC] Address-list warning:', alErr.message);
                             }
                         }
 
-                        // Hapus active connection PPPoE (berlaku baik untuk secret lokal Mikrotik maupun user RADIUS)
+                        // B. Throttle Simple Queue terkait menjadi 1k/1k (simpan limit asli di comment)
                         try {
-                            const activeMenu = api.menu('/ppp/active');
-                            const actives = await activeMenu.where('name', name).get();
-                            if (actives && actives.length > 0) {
-                                for (const act of actives) {
-                                    const actId = act['.id'] || act['id'];
-                                    if (actId) {
-                                        await activeMenu.remove(actId);
-                                        activeKicked = true;
-                                        if (!matchedSecretName) matchedSecretName = name;
-                                        console.log(`[ISOLIR] Active connection "${name}" berhasil dihapus dari Mikrotik area "${area.name || area.id}"`);
-                                    }
+                            const queueMenu = api.menu('/queue/simple');
+                            const allQueues = await queueMenu.get().catch(() => []);
+                            const matchedQueue = (allQueues || []).find(q => {
+                                const qTarget = String(q.target || '').trim();
+                                const qTargetIps = qTarget.split(',').map(t => t.trim().split('/')[0].trim());
+                                const qName = String(q.name || '').trim().toLowerCase();
+                                if (cleanStaticIp && qTargetIps.includes(cleanStaticIp)) return true;
+                                return candidateNames.some(cn => cn.toLowerCase() === qName);
+                            });
+
+                            if (matchedQueue) {
+                                const qId = matchedQueue['.id'] || matchedQueue['id'];
+                                const currentMaxLimit = String(matchedQueue['max-limit'] || '').trim();
+                                const currentComment = String(matchedQueue.comment || '').trim();
+                                let newComment = currentComment;
+                                if (currentMaxLimit && currentMaxLimit !== '1k/1k' && currentMaxLimit !== '1000/1000' && !currentComment.includes('[ORIG_LIMIT:')) {
+                                    newComment = `${currentComment} [ORIG_LIMIT:${currentMaxLimit}]`.trim();
+                                }
+                                await queueMenu.set({ 'max-limit': '1k/1k', comment: newComment }, qId);
+                                staticQueueIsolated = true;
+                                secretDisabled = true;
+                                matchedSecretName = matchedQueue.name || cleanStaticIp;
+                                console.log(`[ISOLIR][STATIC] Simple Queue "${matchedQueue.name}" dilimit 1k/1k di Mikrotik area "${area.name || area.id}"`);
+                            }
+                        } catch (qErr) {
+                            console.warn('[ISOLIR][STATIC] Queue limit warning:', qErr.message);
+                        }
+                    } else {
+                        const secretMenu = api.menu('/ppp/secret');
+                        for (const name of candidateNames) {
+                            if (useMikrotik) {
+                                const secrets = await secretMenu.where('name', name).get();
+                                if (secrets && secrets.length > 0) {
+                                    const sId = secrets[0]['.id'] || secrets[0]['id'];
+                                    await secretMenu.set({ disabled: 'yes' }, sId);
+                                    secretDisabled = true;
+                                    matchedSecretName = name;
+                                    console.log(`[ISOLIR] Secret "${name}" berhasil di-disable pada Mikrotik area "${area.name || area.id}"`);
                                 }
                             }
-                        } catch (actErr) {
-                            console.error("[ISOLIR] Error removing active connection:", actErr.message);
-                        }
 
-                        if (secretDisabled && activeKicked) break;
+                            // Hapus active connection PPPoE (berlaku baik untuk secret lokal Mikrotik maupun user RADIUS)
+                            try {
+                                const activeMenu = api.menu('/ppp/active');
+                                const actives = await activeMenu.where('name', name).get();
+                                if (actives && actives.length > 0) {
+                                    for (const act of actives) {
+                                        const actId = act['.id'] || act['id'];
+                                        if (actId) {
+                                            await activeMenu.remove(actId);
+                                            activeKicked = true;
+                                            if (!matchedSecretName) matchedSecretName = name;
+                                            console.log(`[ISOLIR] Active connection "${name}" berhasil dihapus dari Mikrotik area "${area.name || area.id}"`);
+                                        }
+                                    }
+                                }
+                            } catch (actErr) {
+                                console.error("[ISOLIR] Error removing active connection:", actErr.message);
+                            }
+
+                            if (secretDisabled && activeKicked) break;
+                        }
                     }
                 });
-                if (secretDisabled && activeKicked) break;
+                if ((isStaticMode && (staticQueueIsolated || staticAddressListAdded)) || (secretDisabled && activeKicked)) break;
             } catch (err) {
                 console.error(`[ISOLIR] Gagal konek Mikrotik area ${area.name || area.id}:`, err.message);
                 mikrotikError = err.message;
@@ -293,7 +352,11 @@ async function isolateCustomerInMikrotik(pool, customerId) {
     ).catch(e => console.error("Error updating tagihan_bulanan status to ISOLIR:", e.message));
 
     let message = "Pelanggan berhasil diisolir";
-    if (radiusDisabled && secretDisabled) {
+    if (isStaticMode && (staticQueueIsolated || staticAddressListAdded)) {
+        message += ` (Static IP "${cleanStaticIp || matchedSecretName}" diisolir di Mikrotik`;
+        if (staticQueueIsolated) message += ` & Queue dilimit 1k/1k`;
+        message += `)`;
+    } else if (radiusDisabled && secretDisabled) {
         const targetText = useMikrotik ? 'RADIUS & Mikrotik' : 'RADIUS';
         message += ` (Secret "${matchedSecretName}" diisolir di ${targetText}`;
         message += activeKicked ? ` & koneksi aktif diputus)` : `)`;
@@ -307,7 +370,9 @@ async function isolateCustomerInMikrotik(pool, customerId) {
     } else if (mikrotikError) {
         message += ` di database (Mikrotik offline: ${mikrotikError})`;
     } else {
-        message += " di database (Secret tidak ditemukan di RADIUS/Mikrotik)";
+        message += isStaticMode
+            ? " di database (Queue/Static IP tidak ditemukan di Mikrotik)"
+            : " di database (Secret tidak ditemukan di RADIUS/Mikrotik)";
     }
 
     return {
@@ -322,8 +387,8 @@ async function isolateCustomerInMikrotik(pool, customerId) {
 
 /**
  * Logika Buka Isolir pada Pembayaran Tagihan:
- * Ketika ada pembayaran masuk, cari secret terkait di mikrotik ppp/secret,
- * apabila secret disable, jadikan enable.
+ * Ketika ada pembayaran masuk, cari secret terkait di mikrotik ppp/secret (atau Simple Queue / Address-List untuk Static IP),
+ * apabila secret disable / terisolir, jadikan aktif kembali.
  */
 async function enableMikrotikSecretForCustomer(pool, customerId) {
     if (!pool || !customerId) return { success: false, error: "Parameter tidak lengkap" };
@@ -345,6 +410,11 @@ async function enableMikrotikSecretForCustomer(pool, customerId) {
     if (candidateNames.length === 0 && customer.name && String(customer.name).trim()) {
         candidateNames.push(String(customer.name).trim().toLowerCase().replace(/\s+/g, ''));
     }
+
+    const rawConnType = String(customer.connection_type || customer.connectionType || '').trim().toUpperCase();
+    const rawStaticIp = String(customer.static_ip || customer.staticIp || '').trim();
+    const cleanStaticIp = rawStaticIp.split('/')[0].trim();
+    const isStaticMode = rawConnType === 'STATIC' || (Boolean(cleanStaticIp) && !customer.pppoe_secret && !customer.pppoeSecret);
 
     let candidateAreas = [];
     if (customer.area && String(customer.area).trim()) {
@@ -375,8 +445,8 @@ async function enableMikrotikSecretForCustomer(pool, customerId) {
     try {
         radiusCfg = await radiusService.getRadiusConfig(pool);
     } catch (_) {}
-    const useRadius = Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
-    const useMikrotik = !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
+    const useRadius = !isStaticMode && Boolean(radiusCfg && radiusCfg.enabled && (radiusCfg.mode === 'radius' || radiusCfg.mode === 'both'));
+    const useMikrotik = isStaticMode || !radiusCfg || !radiusCfg.enabled || radiusCfg.mode === 'mikrotik' || radiusCfg.mode === 'both';
 
     if (useRadius) {
         for (const name of candidateNames) {
@@ -399,22 +469,70 @@ async function enableMikrotikSecretForCustomer(pool, customerId) {
         for (const area of candidateAreas) {
             try {
                 await runWithMikrotik(area, async (api) => {
-                    const secretMenu = api.menu('/ppp/secret');
-                    for (const name of candidateNames) {
-                        const secrets = await secretMenu.where('name', name).get();
-                        if (secrets && secrets.length > 0) {
-                            const secret = secrets[0];
-                            const sId = secret['.id'] || secret['id'];
-                            const isDisabled = secret['disabled'] === 'yes' || secret['disabled'] === 'true' || secret['disabled'] === true;
-                            if (isDisabled) {
-                                await secretMenu.set({ disabled: 'no' }, sId);
+                    if (isStaticMode) {
+                        // A. Hapus Static IP dari Firewall Address-List (list=ISOLIR)
+                        if (cleanStaticIp) {
+                            try {
+                                const addrListMenu = api.menu('/ip/firewall/address-list');
+                                const existingAddr = await addrListMenu.where('list', 'ISOLIR').where('address', cleanStaticIp).get().catch(() => []);
+                                for (const item of (existingAddr || [])) {
+                                    const aId = item['.id'] || item['id'];
+                                    if (aId) await addrListMenu.remove(aId);
+                                }
                                 secretReEnabled = true;
-                                matchedSecretName = name;
-                                console.log(`[BUKA ISOLIR] Secret "${name}" berhasil di-enable di Mikrotik area "${area.name || area.id}"`);
-                            } else {
-                                console.log(`[BUKA ISOLIR] Secret "${name}" sudah dalam keadaan aktif di Mikrotik area "${area.name || area.id}"`);
+                                matchedSecretName = cleanStaticIp;
+                            } catch (alErr) {
+                                console.warn('[BUKA ISOLIR][STATIC] Address-list remove warning:', alErr.message);
                             }
-                            break;
+                        }
+
+                        // B. Kembalikan max-limit Simple Queue dari [ORIG_LIMIT:...] atau aktifkan
+                        try {
+                            const queueMenu = api.menu('/queue/simple');
+                            const allQueues = await queueMenu.get().catch(() => []);
+                            const matchedQueue = (allQueues || []).find(q => {
+                                const qTarget = String(q.target || '').trim();
+                                const qTargetIps = qTarget.split(',').map(t => t.trim().split('/')[0].trim());
+                                const qName = String(q.name || '').trim().toLowerCase();
+                                if (cleanStaticIp && qTargetIps.includes(cleanStaticIp)) return true;
+                                return candidateNames.some(cn => cn.toLowerCase() === qName);
+                            });
+
+                            if (matchedQueue) {
+                                const qId = matchedQueue['.id'] || matchedQueue['id'];
+                                const currentComment = String(matchedQueue.comment || '');
+                                const matchOrig = currentComment.match(/\[ORIG_LIMIT:([^\]]+)\]/);
+                                const updatePayload = { disabled: 'no' };
+                                if (matchOrig && matchOrig[1]) {
+                                    updatePayload['max-limit'] = matchOrig[1].trim();
+                                    updatePayload.comment = currentComment.replace(/\s*\[ORIG_LIMIT:[^\]]+\]/, '').trim();
+                                }
+                                await queueMenu.set(updatePayload, qId);
+                                secretReEnabled = true;
+                                matchedSecretName = matchedQueue.name || cleanStaticIp;
+                                console.log(`[BUKA ISOLIR][STATIC] Simple Queue "${matchedQueue.name}" berhasil dipulihkan di Mikrotik area "${area.name || area.id}"`);
+                            }
+                        } catch (qErr) {
+                            console.warn('[BUKA ISOLIR][STATIC] Queue restore warning:', qErr.message);
+                        }
+                    } else {
+                        const secretMenu = api.menu('/ppp/secret');
+                        for (const name of candidateNames) {
+                            const secrets = await secretMenu.where('name', name).get();
+                            if (secrets && secrets.length > 0) {
+                                const secret = secrets[0];
+                                const sId = secret['.id'] || secret['id'];
+                                const isDisabled = secret['disabled'] === 'yes' || secret['disabled'] === 'true' || secret['disabled'] === true;
+                                if (isDisabled) {
+                                    await secretMenu.set({ disabled: 'no' }, sId);
+                                    secretReEnabled = true;
+                                    matchedSecretName = name;
+                                    console.log(`[BUKA ISOLIR] Secret "${name}" berhasil di-enable di Mikrotik area "${area.name || area.id}"`);
+                                } else {
+                                    console.log(`[BUKA ISOLIR] Secret "${name}" sudah dalam keadaan aktif di Mikrotik area "${area.name || area.id}"`);
+                                }
+                                break;
+                            }
                         }
                     }
                 });
@@ -497,7 +615,9 @@ async function ensureTenantTables(pool) {
             additionalCostDesc2 VARCHAR(255) DEFAULT "",
             sn_modem VARCHAR(100) DEFAULT "",
             latitude VARCHAR(40) DEFAULT "",
-            longitude VARCHAR(40) DEFAULT ""
+            longitude VARCHAR(40) DEFAULT "",
+            connection_type VARCHAR(20) DEFAULT "PPPOE",
+            static_ip VARCHAR(60) DEFAULT ""
         )`);
         await pool.query(`ALTER TABLE odc_list ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(()=>{});
         await pool.query(`ALTER TABLE odc_list ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(()=>{});
@@ -507,6 +627,8 @@ async function ensureTenantTables(pool) {
         await pool.query(`ALTER TABLE rasio ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(()=>{});
         await pool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(()=>{});
         await pool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(()=>{});
+        await pool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`).catch(()=>{});
+        await pool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`).catch(()=>{});
         await pool.query(`CREATE TABLE IF NOT EXISTS tagihan_bulanan (
             id INT AUTO_INCREMENT PRIMARY KEY,
             customer_id INT,
@@ -975,6 +1097,10 @@ app.get('/api/fix-db', async (req, res) => {
             try { await pool.query(`ALTER TABLE customers ADD COLUMN additionalCost1 VARCHAR(50) DEFAULT ''`); } catch(e) {}
             try { await pool.query(`ALTER TABLE customers ADD COLUMN additionalCost2 VARCHAR(50) DEFAULT ''`); } catch(e) {}
             try { await pool.query(`ALTER TABLE customers ADD COLUMN sn_modem VARCHAR(100) DEFAULT ''`); } catch(e) {}
+            try { await pool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`); } catch(e) {}
+            try { await pool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`); } catch(e) {}
+            try { await pool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`); } catch(e) {}
+            try { await pool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`); } catch(e) {}
             try { await pool.query(`ALTER TABLE pembukuan ADD COLUMN category VARCHAR(100) DEFAULT 'Lain-lain'`); } catch(e) {}
             
             try {
@@ -1020,6 +1146,10 @@ async function initAllDatabases() {
         await masterPool.query(`ALTER TABLE customers ADD COLUMN additionalCostDesc1 VARCHAR(255) DEFAULT ''`).catch(e=>{});
         await masterPool.query(`ALTER TABLE customers ADD COLUMN additionalCostDesc2 VARCHAR(255) DEFAULT ''`).catch(e=>{});
         await masterPool.query(`ALTER TABLE customers ADD COLUMN sn_modem VARCHAR(100) DEFAULT ''`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`).catch(e=>{});
         await masterPool.query(`ALTER TABLE pembukuan ADD COLUMN category VARCHAR(100) DEFAULT 'Lain-lain'`).catch(e=>{});
         
         // 2. Find all tenant databases (baik yang berawalan akbar_ maupun nama kustom seperti ion_network)
@@ -1080,6 +1210,10 @@ async function initAllDatabases() {
             await tPool.query(`ALTER TABLE customers ADD COLUMN additionalCostDesc1 VARCHAR(255) DEFAULT ''`).catch(e=>{});
             await tPool.query(`ALTER TABLE customers ADD COLUMN additionalCostDesc2 VARCHAR(255) DEFAULT ''`).catch(e=>{});
             await tPool.query(`ALTER TABLE customers ADD COLUMN sn_modem VARCHAR(100) DEFAULT ''`).catch(e=>{});
+            await tPool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(e=>{});
+            await tPool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(e=>{});
+            await tPool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`).catch(e=>{});
+            await tPool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`).catch(e=>{});
             await tPool.query(`ALTER TABLE pembukuan ADD COLUMN category VARCHAR(100) DEFAULT 'Lain-lain'`).catch(e=>{});
 
             await tPool.query(`ALTER TABLE areas ADD COLUMN description VARCHAR(255) DEFAULT ''`).catch(e=>{});
@@ -1811,7 +1945,13 @@ app.get('/api/customers', async (req, res) => {
                 headerBgUrl: (r.header_bg_url || r.header_bg || ''),
                 sn_modem: snModem,
                 snModem: snModem,
-                serial_number: snModem
+                serial_number: snModem,
+                latitude: (r.latitude != null ? String(r.latitude) : ''),
+                longitude: (r.longitude != null ? String(r.longitude) : ''),
+                connection_type: (r.connection_type || r.connectionType || 'PPPOE'),
+                connectionType: (r.connection_type || r.connectionType || 'PPPOE'),
+                static_ip: (r.static_ip || r.staticIp || ''),
+                staticIp: (r.static_ip || r.staticIp || '')
             };
         });
         res.json(customers);
@@ -1946,7 +2086,13 @@ app.get('/api/sync', async (req, res) => {
                     additional_cost_desc2: desc2,
                     sn_modem: snModem,
                     snModem: snModem,
-                    serial_number: snModem
+                    serial_number: snModem,
+                    latitude: (c.latitude != null ? String(c.latitude) : ''),
+                    longitude: (c.longitude != null ? String(c.longitude) : ''),
+                    connection_type: (c.connection_type || c.connectionType || 'PPPOE'),
+                    connectionType: (c.connection_type || c.connectionType || 'PPPOE'),
+                    static_ip: (c.static_ip || c.staticIp || ''),
+                    staticIp: (c.static_ip || c.staticIp || '')
                 };
             }),
             tagihan: scopedTagihan.map(t => ({
@@ -3266,12 +3412,30 @@ app.put('/api/customers/:id', async (req, res) => {
         const rawSnModem = req.body.sn_modem ?? req.body.snModem ?? req.body.serial_number ?? req.body.serialNumber ?? '';
         const snModem = typeof rawSnModem === 'string' ? rawSnModem.trim() : String(rawSnModem || '').trim();
 
+        const [existingRows] = await req.pool.query('SELECT latitude, longitude, connection_type, static_ip FROM customers WHERE id = ?', [req.params.id]).catch(() => [[]]);
+        const existingCust = (existingRows && existingRows[0]) || {};
+
+        const latitude = (req.body.latitude !== undefined && req.body.latitude !== null)
+            ? String(req.body.latitude).trim()
+            : String(existingCust.latitude || '');
+        const longitude = (req.body.longitude !== undefined && req.body.longitude !== null)
+            ? String(req.body.longitude).trim()
+            : String(existingCust.longitude || '');
+        const rawConnType = req.body.connection_type ?? req.body.connectionType;
+        const connectionType = (rawConnType !== undefined && rawConnType !== null && String(rawConnType).trim() !== '')
+            ? (String(rawConnType).trim().toUpperCase() === 'STATIC' ? 'STATIC' : 'PPPOE')
+            : (existingCust.connection_type || 'PPPOE');
+        const rawStaticIp = req.body.static_ip ?? req.body.staticIp;
+        const staticIp = (rawStaticIp !== undefined && rawStaticIp !== null)
+            ? String(rawStaticIp).trim()
+            : String(existingCust.static_ip || '');
+
         const parsedOdpId = (odpId !== undefined && odpId !== null && odpId !== '') ? parseInt(odpId) : null;
 
         try {
             await req.pool.query(
-                'UPDATE customers SET name = ?, phone = ?, area = ?, address = ?, username = ?, billingDate = ?, status = ?, price = ?, discount = ?, register_date = ?, isolate_date = ?, package_name = ?, pppoe_secret = ?, odp_id = ?, odp_port = ?, additionalCost1 = ?, additionalCost2 = ?, additionalCostDesc1 = ?, additionalCostDesc2 = ?, sn_modem = ? WHERE id = ?',
-                [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, req.params.id]
+                'UPDATE customers SET name = ?, phone = ?, area = ?, address = ?, username = ?, billingDate = ?, status = ?, price = ?, discount = ?, register_date = ?, isolate_date = ?, package_name = ?, pppoe_secret = ?, odp_id = ?, odp_port = ?, additionalCost1 = ?, additionalCost2 = ?, additionalCostDesc1 = ?, additionalCostDesc2 = ?, sn_modem = ?, latitude = ?, longitude = ?, connection_type = ?, static_ip = ? WHERE id = ?',
+                [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, latitude, longitude, connectionType, staticIp, req.params.id]
             );
         } catch (updateErr) {
             if (updateErr.message && updateErr.message.includes("Unknown column")) {
@@ -3282,9 +3446,13 @@ app.put('/api/customers/:id', async (req, res) => {
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN additional_cost_desc1 VARCHAR(255) DEFAULT ''`).catch(err=>{});
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN additional_cost_desc2 VARCHAR(255) DEFAULT ''`).catch(err=>{});
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN sn_modem VARCHAR(100) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`).catch(err=>{});
                 await req.pool.query(
-                    'UPDATE customers SET name = ?, phone = ?, area = ?, address = ?, username = ?, billingDate = ?, status = ?, price = ?, discount = ?, register_date = ?, isolate_date = ?, package_name = ?, pppoe_secret = ?, odp_id = ?, odp_port = ?, additionalCost1 = ?, additionalCost2 = ?, additionalCostDesc1 = ?, additionalCostDesc2 = ?, sn_modem = ? WHERE id = ?',
-                    [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, req.params.id]
+                    'UPDATE customers SET name = ?, phone = ?, area = ?, address = ?, username = ?, billingDate = ?, status = ?, price = ?, discount = ?, register_date = ?, isolate_date = ?, package_name = ?, pppoe_secret = ?, odp_id = ?, odp_port = ?, additionalCost1 = ?, additionalCost2 = ?, additionalCostDesc1 = ?, additionalCostDesc2 = ?, sn_modem = ?, latitude = ?, longitude = ?, connection_type = ?, static_ip = ? WHERE id = ?',
+                    [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, latitude, longitude, connectionType, staticIp, req.params.id]
                 );
             } else {
                 throw updateErr;
@@ -3307,10 +3475,10 @@ app.put('/api/customers/:id', async (req, res) => {
             ).catch(() => {});
         }
 
-        // Auto-sync secret pelanggan ke RADIUS jika RADIUS aktif & autoSyncCustomer nyala
+        // Auto-sync secret pelanggan ke RADIUS jika RADIUS aktif & autoSyncCustomer nyala (khusus PPPoE)
         const effectiveSecret = String(pppoeSecret || username || '').trim();
         const incomingPppoePass = String(req.body.pppoePassword || req.body.pppoe_password || req.body.password || '').trim();
-        if (effectiveSecret) {
+        if (connectionType !== 'STATIC' && effectiveSecret) {
             try {
                 const radCfg = await radiusService.getRadiusConfig(req.pool);
                 if (radCfg.enabled && radCfg.autoSyncCustomer && (radCfg.mode === 'radius' || radCfg.mode === 'both')) {
@@ -3359,13 +3527,18 @@ app.post('/api/customers', async (req, res) => {
         const odpPort = req.body.odpPort || req.body.odp_port;
         const rawSnModem = req.body.sn_modem ?? req.body.snModem ?? req.body.serial_number ?? req.body.serialNumber ?? '';
         const snModem = typeof rawSnModem === 'string' ? rawSnModem.trim() : String(rawSnModem || '').trim();
+        const latitude = String(req.body.latitude || '').trim();
+        const longitude = String(req.body.longitude || '').trim();
+        const rawConnType = req.body.connection_type ?? req.body.connectionType ?? 'PPPOE';
+        const connectionType = String(rawConnType).trim().toUpperCase() === 'STATIC' ? 'STATIC' : 'PPPOE';
+        const staticIp = String(req.body.static_ip ?? req.body.staticIp ?? '').trim();
         
         const parsedOdpId = (odpId !== undefined && odpId !== null && odpId !== '') ? parseInt(odpId) : null;
         let result;
         try {
             [result] = await req.pool.query(
-                'INSERT INTO customers (name, phone, area, address, username, billingDate, status, price, discount, register_date, isolate_date, package_name, pppoe_secret, odp_id, odp_port, additionalCost1, additionalCost2, additionalCostDesc1, additionalCostDesc2, sn_modem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem]
+                'INSERT INTO customers (name, phone, area, address, username, billingDate, status, price, discount, register_date, isolate_date, package_name, pppoe_secret, odp_id, odp_port, additionalCost1, additionalCost2, additionalCostDesc1, additionalCostDesc2, sn_modem, latitude, longitude, connection_type, static_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, latitude, longitude, connectionType, staticIp]
             );
         } catch (e) {
             if (e.message && e.message.includes("Unknown column")) {
@@ -3384,10 +3557,14 @@ app.post('/api/customers', async (req, res) => {
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN additional_cost_desc1 VARCHAR(255) DEFAULT ''`).catch(err=>{});
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN additional_cost_desc2 VARCHAR(255) DEFAULT ''`).catch(err=>{});
                 await req.pool.query(`ALTER TABLE customers ADD COLUMN sn_modem VARCHAR(100) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN latitude VARCHAR(40) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN longitude VARCHAR(40) DEFAULT ''`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'PPPOE'`).catch(err=>{});
+                await req.pool.query(`ALTER TABLE customers ADD COLUMN static_ip VARCHAR(60) DEFAULT ''`).catch(err=>{});
                 
                 [result] = await req.pool.query(
-                    'INSERT INTO customers (name, phone, area, address, username, billingDate, status, price, discount, register_date, isolate_date, package_name, pppoe_secret, odp_id, odp_port, additionalCost1, additionalCost2, additionalCostDesc1, additionalCostDesc2, sn_modem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem]
+                    'INSERT INTO customers (name, phone, area, address, username, billingDate, status, price, discount, register_date, isolate_date, package_name, pppoe_secret, odp_id, odp_port, additionalCost1, additionalCost2, additionalCostDesc1, additionalCostDesc2, sn_modem, latitude, longitude, connection_type, static_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [name, phone, area, address, username, billingDate, status, price, discount, registerDate || '', isolateDate || '', packageName || '', pppoeSecret || '', parsedOdpId, odpPort || '', additionalCost1 || '', additionalCost2 || '', additionalCostDesc1 || '', additionalCostDesc2 || '', snModem, latitude, longitude, connectionType, staticIp]
                 );
             } else {
                 throw e;
