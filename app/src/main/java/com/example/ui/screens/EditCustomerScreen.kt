@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.example.ui.data.remote.ApiClient
+import com.example.ui.data.remote.MapCoordinatesRequest
 import com.example.ui.data.remote.MikrotikQueue
 import com.example.ui.components.CustomerCoordinateMapCard
 import com.example.ui.data.OdpItem
@@ -63,6 +64,7 @@ fun EditCustomerScreen(customerId: String,
     var snModem by remember { mutableStateOf("") }
     var latitude by remember { mutableStateOf("") }
     var longitude by remember { mutableStateOf("") }
+    var isSavingCoordinates by remember { mutableStateOf(false) }
     var connectionType by remember { mutableStateOf("PPPOE") }
     var staticIp by remember { mutableStateOf("") }
     
@@ -1037,7 +1039,47 @@ fun EditCustomerScreen(customerId: String,
                                 longitude = lng
                             },
                             isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f,
-                            customerName = name.ifBlank { "Pelanggan" }
+                            customerName = name.ifBlank { "Pelanggan" },
+                            showGpsButton = true,
+                            showSaveButton = true,
+                            isSaving = isSavingCoordinates,
+                            onSaveClick = {
+                                val latNum = latitude.trim().toDoubleOrNull()
+                                val lngNum = longitude.trim().toDoubleOrNull()
+                                if (latNum == null || lngNum == null) {
+                                    Toast.makeText(context, "Ketuk peta atau masukkan koordinat Latitude & Longitude yang valid", Toast.LENGTH_SHORT).show()
+                                    return@CustomerCoordinateMapCard
+                                }
+                                coroutineScope.launch {
+                                    isSavingCoordinates = true
+                                    try {
+                                        val latStr = latitude.trim()
+                                        val lngStr = longitude.trim()
+                                        ApiClient.apiService.updateMapCoordinates(
+                                            MapCoordinatesRequest(
+                                                entityType = "CUSTOMER",
+                                                id = customerId,
+                                                latitude = latStr,
+                                                longitude = lngStr
+                                            )
+                                        )
+                                        originalCustomer = originalCustomer?.copy(latitude = latStr, longitude = lngStr)
+                                        val custIdInt = customerId.toIntOrNull()
+                                        if (custIdInt != null) {
+                                            val dao = AppDatabase.getDatabase(context).pelangganDao()
+                                            val existingLocal = dao.getPelangganById(custIdInt)
+                                            if (existingLocal != null) {
+                                                dao.insert(existingLocal.copy(latitude = latStr, longitude = lngStr))
+                                            }
+                                        }
+                                        Toast.makeText(context, "Titik koordinat pelanggan berhasil disimpan!", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Gagal menyimpan koordinat: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isSavingCoordinates = false
+                                    }
+                                }
+                            }
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         

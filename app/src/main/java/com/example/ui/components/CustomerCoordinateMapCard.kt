@@ -15,6 +15,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,8 +23,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -39,17 +45,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
 private class CustomerMapJsBridge(
-    private val onLocationPicked: (String, String) -> Unit
+    private val onLocationPicked: (String, String) -> Unit,
+    private val onReadOnlyMapTap: (() -> Unit)? = null
 ) {
     @JavascriptInterface
     fun onPinChanged(lat: Double, lng: Double) {
         val latFormatted = String.format(Locale.US, "%.6f", lat)
         val lngFormatted = String.format(Locale.US, "%.6f", lng)
         onLocationPicked(latFormatted, lngFormatted)
+    }
+
+    @JavascriptInterface
+    fun onMapTappedInReadOnly() {
+        onReadOnlyMapTap?.invoke()
     }
 }
 
@@ -61,6 +75,9 @@ fun CustomerCoordinateMapCard(
     onCoordinatesChange: (String, String) -> Unit,
     isDark: Boolean = false,
     customerName: String = "Pelanggan",
+    tapToExpand: Boolean = false,
+    readOnly: Boolean = false,
+    showGpsButton: Boolean = false,
     showSaveButton: Boolean = false,
     isSaving: Boolean = false,
     onSaveClick: (() -> Unit)? = null
@@ -69,6 +86,8 @@ fun CustomerCoordinateMapCard(
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isPageLoaded by remember { mutableStateOf(false) }
+    var isMapExpanded by remember { mutableStateOf(!tapToExpand) }
+    var showFullScreenDialog by remember { mutableStateOf(false) }
 
     val cardBg = if (isDark) Color(0xFF1E293B) else Color.White
     val borderColor = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
@@ -107,7 +126,7 @@ fun CustomerCoordinateMapCard(
                 val latStr = String.format(Locale.US, "%.6f", bestLocation.latitude)
                 val lngStr = String.format(Locale.US, "%.6f", bestLocation.longitude)
                 onCoordinatesChange(latStr, lngStr)
-                webViewRef?.evaluateJavascript("window.setCustomerPin($latStr, $lngStr, true);", null)
+                webViewRef?.evaluateJavascript("window.setCustomerPin && window.setCustomerPin($latStr, $lngStr, true);", null)
                 Toast.makeText(context, "Titik GPS diterapkan: $latStr, $lngStr", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "Sinyal GPS belum terkunci. Ketuk langsung pada peta untuk memilih titik.", Toast.LENGTH_SHORT).show()
@@ -129,118 +148,55 @@ fun CustomerCoordinateMapCard(
         }
     }
 
-    LaunchedEffect(latitude, longitude, isPageLoaded) {
+    LaunchedEffect(latitude, longitude, isPageLoaded, isMapExpanded) {
         if (isPageLoaded) {
             val lat = latitude.toDoubleOrNull()
             val lng = longitude.toDoubleOrNull()
+            webViewRef?.evaluateJavascript("window.setReadOnlyMode && window.setReadOnlyMode($readOnly);", null)
             if (lat != null && lng != null && kotlin.math.abs(lat) > 0.0001) {
-                webViewRef?.evaluateJavascript("window.setCustomerPin($lat, $lng, false);", null)
+                webViewRef?.evaluateJavascript("window.setCustomerPin && window.setCustomerPin($lat, $lng, false);", null)
             }
+            webViewRef?.evaluateJavascript("if (window.map) { setTimeout(function(){ window.map.invalidateSize(true); }, 120); }", null)
         }
     }
 
     val mapHtml = remember {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-            <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-            <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-            <style>
-                html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; background: #0f172a; }
-                .leaflet-control-attribution { display: none !important; }
-                .cust-pin {
-                    width: 26px; height: 26px;
-                    border-radius: 50% 50% 50% 0;
-                    background: #4f46e5;
-                    border: 2.5px solid #ffffff;
-                    transform: rotate(-45deg);
-                    box-shadow: 0 3px 10px rgba(0,0,0,0.45);
-                }
-                .cust-pin::after {
-                    content: '';
-                    width: 10px; height: 10px;
-                    margin: 5.5px 0 0 5.5px;
-                    background: #ffffff;
-                    position: absolute;
-                    border-radius: 50%;
-                }
-            </style>
-        </head>
-        <body>
-            <div id="map"></div>
-            <script>
-                var defaultLat = -7.4478;
-                var defaultLng = 112.7183;
-                var googleHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom: 21 });
-                var googleRoad = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { maxZoom: 21 });
+        runCatching {
+            context.assets.open("customer_pin_map.html").bufferedReader().use { it.readText() }
+        }.getOrElse {
+            """
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="utf-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+                <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+                <style>
+                    html, body, #map { position: absolute; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; min-height: 230px; margin: 0; padding: 0; background: #1e293b; }
+                    .leaflet-container { width: 100%; height: 100%; min-height: 230px; background: #1e293b; }
+                    .leaflet-pane, .leaflet-tile, .leaflet-marker-icon, .leaflet-marker-shadow,
+                    .leaflet-tile-container, .leaflet-pane > svg, .leaflet-pane > canvas,
+                    .leaflet-zoom-box, .leaflet-image-layer, .leaflet-layer { position: absolute; left: 0; top: 0; }
+                </style>
+            </head>
+            <body><div id="map"></div></body>
+            </html>
+            """.trimIndent()
+        }
+    }
 
-                var map = L.map('map', {
-                    center: [defaultLat, defaultLng],
-                    zoom: 14,
-                    layers: [googleHybrid],
-                    zoomControl: true
-                });
-                L.control.layers({ 'Satelit Hybrid': googleHybrid, 'Peta Jalan': googleRoad }).addTo(map);
-
-                var pinIcon = L.divIcon({
-                    className: 'custom-pin-wrap',
-                    html: '<div class="cust-pin"></div>',
-                    iconSize: [28, 36],
-                    iconAnchor: [14, 32]
-                });
-
-                var marker = null;
-
-                function updateMarker(lat, lng, panTo, notifyAndroid) {
-                    if (!marker) {
-                        marker = L.marker([lat, lng], { icon: pinIcon, draggable: true }).addTo(map);
-                        marker.on('dragend', function(e) {
-                            var pos = e.target.getLatLng();
-                            if (window.AndroidMapBridge) {
-                                window.AndroidMapBridge.onPinChanged(pos.lat, pos.lng);
-                            }
-                        });
-                    } else {
-                        marker.setLatLng([lat, lng]);
-                    }
-                    if (panTo) {
-                        map.setView([lat, lng], Math.max(map.getZoom(), 18));
-                    }
-                    if (notifyAndroid && window.AndroidMapBridge) {
-                        window.AndroidMapBridge.onPinChanged(lat, lng);
-                    }
-                }
-
-                map.on('click', function(e) {
-                    updateMarker(e.latlng.lat, e.latlng.lng, false, true);
-                });
-
-                window.setCustomerPin = function(lat, lng, panTo) {
-                    if (!isNaN(lat) && !isNaN(lng)) {
-                        updateMarker(lat, lng, Boolean(panTo), false);
-                        if (!panTo) {
-                            map.setView([lat, lng], 18);
-                        }
-                    }
-                };
-
-                window.clearCustomerPin = function() {
-                    if (marker) {
-                        map.removeLayer(marker);
-                        marker = null;
-                    }
-                };
-            </script>
-        </body>
-        </html>
-        """.trimIndent()
+    DisposableEffect(Unit) {
+        onDispose {
+            isPageLoaded = false
+            webViewRef?.destroy()
+            webViewRef = null
+        }
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
         border = BorderStroke(1.dp, borderColor),
@@ -248,7 +204,13 @@ fun CustomerCoordinateMapCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (tapToExpand) {
+                            Modifier.clickable { isMapExpanded = !isMapExpanded }
+                        } else Modifier
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -279,7 +241,11 @@ fun CustomerCoordinateMapCard(
                             color = textPrimary
                         )
                         Text(
-                            text = if (hasValidCoords) "$latitude, $longitude" else "Ketuk peta atau ambil GPS untuk menentukan titik",
+                            text = when {
+                                hasValidCoords -> "$latitude, $longitude"
+                                readOnly -> "Titik koordinat belum diatur (ubah di menu Edit Pelanggan)"
+                                else -> "Ketuk peta untuk menentukan titik koordinat"
+                            },
                             fontSize = 11.sp,
                             color = if (hasValidCoords) accentIndigo else textSecondary,
                             fontFamily = if (hasValidCoords) FontFamily.Monospace else FontFamily.Default
@@ -287,239 +253,463 @@ fun CustomerCoordinateMapCard(
                     }
                 }
 
-                if (hasValidCoords) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF10B981).copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
-                        modifier = Modifier.clickable {
-                            try {
-                                val uri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(customerName)})")
-                                val intent = Intent(Intent.ACTION_VIEW, uri)
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
-                                val browserUri = Uri.parse("https://www.google.com/maps?q=$latitude,$longitude")
-                                context.startActivity(Intent(Intent.ACTION_VIEW, browserUri))
-                            }
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.OpenInNew,
-                                contentDescription = "Buka Google Maps",
-                                tint = Color(0xFF10B981),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Maps",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF10B981)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Interactive Leaflet Map Canvas
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(215.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            setOnTouchListener { v, event ->
-                                when (event.action) {
-                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                                    }
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                                    }
-                                }
-                                false
-                            }
-                            addJavascriptInterface(
-                                CustomerMapJsBridge { lat, lng ->
-                                    mainHandler.post {
-                                        onCoordinatesChange(lat, lng)
-                                    }
-                                },
-                                "AndroidMapBridge"
-                            )
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    isPageLoaded = true
-                                    val lat = latitude.toDoubleOrNull()
-                                    val lng = longitude.toDoubleOrNull()
-                                    if (lat != null && lng != null && kotlin.math.abs(lat) > 0.0001) {
-                                        view?.evaluateJavascript("window.setCustomerPin($lat, $lng, false);", null)
-                                    }
-                                }
-                            }
-                            loadDataWithBaseURL("https://mt1.google.com", mapHtml, "text/html", "UTF-8", null)
-                            webViewRef = this
-                        }
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Latitude & Longitude Inputs
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = latitude,
-                    onValueChange = { newLat ->
-                        onCoordinatesChange(newLat, longitude)
-                    },
-                    label = { Text("Latitude", fontSize = 11.sp) },
-                    placeholder = { Text("-7.447800", fontSize = 11.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accentIndigo,
-                        unfocusedBorderColor = borderColor,
-                        focusedTextColor = textPrimary,
-                        unfocusedTextColor = textPrimary
-                    )
-                )
-                OutlinedTextField(
-                    value = longitude,
-                    onValueChange = { newLng ->
-                        onCoordinatesChange(latitude, newLng)
-                    },
-                    label = { Text("Longitude", fontSize = 11.sp) },
-                    placeholder = { Text("112.718300", fontSize = 11.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accentIndigo,
-                        unfocusedBorderColor = borderColor,
-                        focusedTextColor = textPrimary,
-                        unfocusedTextColor = textPrimary
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // GPS, Reset, and Optional Save Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                        if (hasFine || hasCoarse) {
-                            applyGpsLocation()
-                        } else {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.45f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.MyLocation,
-                        contentDescription = "Lokasi GPS Saya",
-                        tint = accentCyan,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Lokasi GPS",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentCyan
-                    )
-                }
+                    if (hasValidCoords) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
+                            modifier = Modifier.clickable {
+                                try {
+                                    val uri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(customerName)})")
+                                    val intent = Intent(Intent.ACTION_VIEW, uri)
+                                    context.startActivity(intent)
+                                } catch (e: Exception) {
+                                    val browserUri = Uri.parse("https://www.google.com/maps?q=$latitude,$longitude")
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, browserUri))
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInNew,
+                                    contentDescription = "Buka Google Maps",
+                                    tint = Color(0xFF10B981),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Maps",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981)
+                                )
+                            }
+                        }
+                    }
 
-                if (hasValidCoords && !showSaveButton) {
-                    OutlinedButton(
-                        onClick = {
-                            onCoordinatesChange("", "")
-                            webViewRef?.evaluateJavascript("window.clearCustomerPin();", null)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, borderColor),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    if (tapToExpand) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accentIndigo.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, accentIndigo.copy(alpha = 0.35f)),
+                            modifier = Modifier.clickable { isMapExpanded = !isMapExpanded }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (isMapExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (isMapExpanded) "Tutup Peta" else "Buka Peta",
+                                    tint = accentIndigo,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = if (isMapExpanded) "Tutup" else "Lihat Peta",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentIndigo
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (tapToExpand && !isMapExpanded) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, accentIndigo.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { isMapExpanded = true }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Reset Titik",
-                            tint = textSecondary,
+                            imageVector = Icons.Default.OpenInFull,
+                            contentDescription = "Ketuk untuk Membuka Peta",
+                            tint = accentIndigo,
                             modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Reset",
+                            text = "Ketuk untuk Menampilkan & Memperbesar Peta Lokasi",
                             fontSize = 12.sp,
-                            color = textSecondary
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentIndigo
                         )
                     }
                 }
+            }
 
-                if (showSaveButton && onSaveClick != null) {
-                    Button(
-                        onClick = onSaveClick,
-                        enabled = !isSaving && hasValidCoords,
+            if (!tapToExpand || isMapExpanded) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Interactive Leaflet Map Canvas
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (tapToExpand) 280.dp else 235.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = android.view.ViewGroup.LayoutParams(
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setBackgroundColor(android.graphics.Color.parseColor("#1E293B"))
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                settings.userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                                webChromeClient = android.webkit.WebChromeClient()
+                                setOnTouchListener { v, event ->
+                                    when (event.action) {
+                                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        }
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                                        }
+                                    }
+                                    false
+                                }
+                                addJavascriptInterface(
+                                    CustomerMapJsBridge(
+                                        onLocationPicked = { lat, lng ->
+                                            if (!readOnly) {
+                                                mainHandler.post {
+                                                    onCoordinatesChange(lat, lng)
+                                                }
+                                            }
+                                        },
+                                        onReadOnlyMapTap = {
+                                            if (tapToExpand) {
+                                                mainHandler.post {
+                                                    showFullScreenDialog = true
+                                                }
+                                            }
+                                        }
+                                    ),
+                                    "AndroidMapBridge"
+                                )
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        isPageLoaded = true
+                                        view?.evaluateJavascript("window.setReadOnlyMode && window.setReadOnlyMode($readOnly);", null)
+                                        val lat = latitude.toDoubleOrNull()
+                                        val lng = longitude.toDoubleOrNull()
+                                        if (lat != null && lng != null && kotlin.math.abs(lat) > 0.0001) {
+                                            view?.evaluateJavascript("window.setCustomerPin && window.setCustomerPin($lat, $lng, true);", null)
+                                        }
+                                        view?.evaluateJavascript("if (window.map) { window.map.invalidateSize(true); }", null)
+                                    }
+                                }
+                                loadDataWithBaseURL("https://maps.google.com", mapHtml, "text/html", "UTF-8", null)
+                                webViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            if (isPageLoaded) {
+                                view.evaluateJavascript("window.setReadOnlyMode && window.setReadOnlyMode($readOnly);", null)
+                                val lat = latitude.toDoubleOrNull()
+                                val lng = longitude.toDoubleOrNull()
+                                if (lat != null && lng != null && kotlin.math.abs(lat) > 0.0001) {
+                                    view.evaluateJavascript("window.setCustomerPin && window.setCustomerPin($lat, $lng, false);", null)
+                                }
+                                view.evaluateJavascript("if (window.map) { window.map.invalidateSize(true); }", null)
+                            }
+                        }
+                    )
+
+                    if (tapToExpand) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF0F172A).copy(alpha = 0.82f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 48.dp, top = 8.dp)
+                                .clickable { showFullScreenDialog = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInFull,
+                                    contentDescription = "Perbesar Layar Penuh",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Layar Penuh",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!readOnly) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Latitude & Longitude Inputs (Hanya pada form Input / Edit Pelanggan)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = latitude,
+                        onValueChange = { newLat ->
+                            onCoordinatesChange(newLat, longitude)
+                        },
+                        label = { Text("Latitude", fontSize = 11.sp) },
+                        placeholder = { Text("-7.447800", fontSize = 11.sp) },
+                        singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = accentIndigo),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentIndigo,
+                            unfocusedBorderColor = borderColor,
+                            focusedTextColor = textPrimary,
+                            unfocusedTextColor = textPrimary
+                        )
+                    )
+                    OutlinedTextField(
+                        value = longitude,
+                        onValueChange = { newLng ->
+                            onCoordinatesChange(latitude, newLng)
+                        },
+                        label = { Text("Longitude", fontSize = 11.sp) },
+                        placeholder = { Text("112.718300", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentIndigo,
+                            unfocusedBorderColor = borderColor,
+                            focusedTextColor = textPrimary,
+                            unfocusedTextColor = textPrimary
+                        )
+                    )
+                }
+            }
+
+            // Tombol Lokasi GPS & Simpan Titik hanya ditampilkan jika diaktifkan (Menu Edit Pelanggan)
+            if (showGpsButton || (showSaveButton && onSaveClick != null)) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showGpsButton) {
+                        OutlinedButton(
+                            onClick = {
+                                val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                if (hasFine || hasCoarse) {
+                                    applyGpsLocation()
+                                } else {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.Save,
-                                contentDescription = "Simpan Titik",
-                                tint = Color.White,
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = "Lokasi GPS Saya",
+                                tint = accentCyan,
                                 modifier = Modifier.size(15.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Lokasi GPS",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentCyan
+                            )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isSaving) "Menyimpan..." else "Simpan Titik",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                    }
+
+                    if (showSaveButton && onSaveClick != null) {
+                        Button(
+                            onClick = onSaveClick,
+                            enabled = !isSaving && hasValidCoords,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accentIndigo),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Save,
+                                    contentDescription = "Simpan Titik",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isSaving) "Menyimpan..." else "Simpan Titik",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialog Peta Layar Penuh (Saat di-tap pada halaman Detail Pelanggan)
+    if (showFullScreenDialog) {
+        Dialog(
+            onDismissRequest = { showFullScreenDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, borderColor)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Peta Lokasi: $customerName",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textPrimary
+                            )
+                            Text(
+                                text = if (hasValidCoords) "Koordinat: $latitude, $longitude" else "Titik koordinat belum diatur",
+                                fontSize = 12.sp,
+                                color = if (hasValidCoords) accentIndigo else textSecondary,
+                                fontFamily = if (hasValidCoords) FontFamily.Monospace else FontFamily.Default
+                            )
+                        }
+                        IconButton(onClick = { showFullScreenDialog = false }) {
+                            Icon(
+                                imageVector = Icons.Default.CloseFullscreen,
+                                contentDescription = "Tutup Layar Penuh",
+                                tint = textPrimary
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    layoutParams = android.view.ViewGroup.LayoutParams(
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    setBackgroundColor(android.graphics.Color.parseColor("#1E293B"))
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                    settings.userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                                    webChromeClient = android.webkit.WebChromeClient()
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            view?.evaluateJavascript("window.setReadOnlyMode && window.setReadOnlyMode(true);", null)
+                                            val lat = latitude.toDoubleOrNull()
+                                            val lng = longitude.toDoubleOrNull()
+                                            if (lat != null && lng != null && kotlin.math.abs(lat) > 0.0001) {
+                                                view?.evaluateJavascript("window.setCustomerPin && window.setCustomerPin($lat, $lng, true);", null)
+                                            }
+                                            view?.evaluateJavascript("if (window.map) { window.map.invalidateSize(true); }", null)
+                                        }
+                                    }
+                                    loadDataWithBaseURL("https://maps.google.com", mapHtml, "text/html", "UTF-8", null)
+                                }
+                            }
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Button(
+                            onClick = { showFullScreenDialog = false },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accentIndigo)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Tutup Peta", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

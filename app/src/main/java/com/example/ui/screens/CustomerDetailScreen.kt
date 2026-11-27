@@ -1267,56 +1267,17 @@ fun CustomerDetailScreen(
                             )
                         }
 
-                        // Peta Lokasi & Titik Koordinat Pelanggan
+                        // Peta Lokasi & Titik Koordinat Pelanggan (Tap to Expand)
                         CustomerCoordinateMapCard(
                             latitude = editLatitude,
                             longitude = editLongitude,
-                            onCoordinatesChange = { lat, lng ->
-                                editLatitude = lat
-                                editLongitude = lng
-                            },
+                            onCoordinatesChange = { _, _ -> },
                             isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f,
                             customerName = customer?.name ?: "Pelanggan",
-                            showSaveButton = true,
-                            isSaving = isSavingCoordinates,
-                            onSaveClick = {
-                                val cust = customer ?: return@CustomerCoordinateMapCard
-                                val latNum = editLatitude.trim().toDoubleOrNull()
-                                val lngNum = editLongitude.trim().toDoubleOrNull()
-                                if (latNum == null || lngNum == null) {
-                                    Toast.makeText(context, "Ketuk peta atau masukkan koordinat Latitude & Longitude yang valid", Toast.LENGTH_SHORT).show()
-                                    return@CustomerCoordinateMapCard
-                                }
-                                coroutineScope.launch {
-                                    isSavingCoordinates = true
-                                    try {
-                                        val latStr = editLatitude.trim()
-                                        val lngStr = editLongitude.trim()
-                                        ApiClient.apiService.updateMapCoordinates(
-                                            MapCoordinatesRequest(
-                                                entityType = "CUSTOMER",
-                                                id = cust.id,
-                                                latitude = latStr,
-                                                longitude = lngStr
-                                            )
-                                        )
-                                        customer = cust.copy(latitude = latStr, longitude = lngStr)
-                                        val custIdInt = cust.id.toIntOrNull()
-                                        if (custIdInt != null) {
-                                            val dao = com.example.ui.data.local.AppDatabase.getDatabase(context).pelangganDao()
-                                            val existingLocal = dao.getPelangganById(custIdInt)
-                                            if (existingLocal != null) {
-                                                dao.insert(existingLocal.copy(latitude = latStr, longitude = lngStr))
-                                            }
-                                        }
-                                        Toast.makeText(context, "Titik koordinat pelanggan berhasil disimpan!", Toast.LENGTH_SHORT).show()
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Gagal menyimpan koordinat: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    } finally {
-                                        isSavingCoordinates = false
-                                    }
-                                }
-                            }
+                            tapToExpand = true,
+                            readOnly = true,
+                            showGpsButton = false,
+                            showSaveButton = false
                         )
 
                         // Rincian Biaya

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<link id="leaflet-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 230px;
+    background: #1e293b;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  #map {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 230px;
+    background: #1e293b;
+  }
+  .leaflet-container {
+    width: 100%;
+    height: 100%;
+    min-height: 230px;
+    background: #1e293b;
+  }
+  .leaflet-pane, .leaflet-tile, .leaflet-marker-icon, .leaflet-marker-shadow,
+  .leaflet-tile-container, .leaflet-pane > svg, .leaflet-pane > canvas,
+  .leaflet-zoom-box, .leaflet-image-layer, .leaflet-layer {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+  .leaflet-control-attribution {
+    display: none !important;
+  }
+  #map-mode-bar {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 950;
+    display: flex;
+    gap: 4px;
+    background: rgba(15, 23, 42, 0.85);
+    padding: 4px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    backdrop-filter: blur(4px);
+  }
+  .mode-btn {
+    border: none;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .mode-btn.active {
+    background: #4f46e5;
+    color: #ffffff;
+  }
+  #status-banner {
+    position: absolute;
+    bottom: 8px;
+    left: 8px;
+    right: 8px;
+    z-index: 900;
+    background: rgba(15, 23, 42, 0.82);
+    color: #e2e8f0;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 600;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    pointer-events: none;
+    text-align: center;
+  }
+  .cust-pin {
+    width: 26px;
+    height: 26px;
+    border-radius: 50% 50% 50% 0;
+    background: #4f46e5;
+    border: 2.5px solid #ffffff;
+    transform: rotate(-45deg);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+  }
+  .cust-pin::after {
+    content: '';
+    width: 10px;
+    height: 10px;
+    margin: 5.5px 0 0 5.5px;
+    background: #ffffff;
+    position: absolute;
+    border-radius: 50%;
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="map-mode-bar">
+  <button class="mode-btn active" id="btn-y" onclick="switchTileMode('y')">Hybrid</button>
+  <button class="mode-btn" id="btn-m" onclick="switchTileMode('m')">Jalan</button>
+  <button class="mode-btn" id="btn-s" onclick="switchTileMode('s')">Satelit</button>
+  <button class="mode-btn" id="btn-osm" onclick="switchTileMode('osm')">OSM</button>
+</div>
+<div id="status-banner">Ketuk peta atau geser pin untuk menentukan titik koordinat pelanggan</div>
+
+<script>
+  var defaultLat = -7.4478;
+  var defaultLng = 112.7183;
+  var map = null;
+  var activeTileLayer = null;
+  var currentMode = 'y';
+  var marker = null;
+  var pinIcon = null;
+  var isReadOnly = false;
+  window.__pendingPin = null;
+
+  function setBannerText(txt) {
+    var el = document.getElementById('status-banner');
+    if (el) el.textContent = txt;
+  }
+
+  window.setReadOnlyMode = function(ro) {
+    isReadOnly = Boolean(ro);
+    if (marker && marker.dragging) {
+      if (isReadOnly) marker.dragging.disable();
+      else marker.dragging.enable();
+    }
+    if (isReadOnly && !marker) {
+      setBannerText('Pratinjau peta lokasi pelanggan');
+    }
+  };
+
+  function switchTileMode(mode) {
+    currentMode = mode || 'y';
+    var modes = ['y', 'm', 's', 'osm'];
+    for (var i = 0; i < modes.length; i++) {
+      var btn = document.getElementById('btn-' + modes[i]);
+      if (btn) {
+        btn.className = (modes[i] === currentMode) ? 'mode-btn active' : 'mode-btn';
+      }
+    }
+    if (!map || typeof L === 'undefined') return;
+    if (activeTileLayer) {
+      map.removeLayer(activeTileLayer);
+      activeTileLayer = null;
+    }
+    if (currentMode === 'osm') {
+      activeTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        subdomains: ['a', 'b', 'c'],
+        maxZoom: 19
+      }).addTo(map);
+    } else {
+      var tileErrorCount = 0;
+      activeTileLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=' + currentMode + '&hl=id&x={x}&y={y}&z={z}', {
+        subdomains: ['0', '1', '2', '3'],
+        maxZoom: 21
+      });
+      activeTileLayer.on('tileerror', function() {
+        tileErrorCount++;
+        if (tileErrorCount > 6 && currentMode !== 'osm') {
+          switchTileMode('osm');
+        }
+      });
+      activeTileLayer.addTo(map);
+    }
+    map.invalidateSize(true);
+  }
+
+  function updateMarker(lat, lng, panTo, notifyAndroid) {
+    if (!map || typeof L === 'undefined') {
+      window.__pendingPin = { lat: lat, lng: lng, panTo: panTo, notifyAndroid: notifyAndroid };
+      return;
+    }
+    if (!pinIcon) {
+      pinIcon = L.divIcon({
+        className: 'custom-pin-wrap',
+        html: '<div class="cust-pin"></div>',
+        iconSize: [28, 36],
+        iconAnchor: [14, 32]
+      });
+    }
+    if (!marker) {
+      marker = L.marker([lat, lng], { icon: pinIcon, draggable: !isReadOnly }).addTo(map);
+      marker.on('dragend', function(e) {
+        if (isReadOnly) return;
+        var pos = e.target.getLatLng();
+        setBannerText('Titik dipilih: ' + pos.lat.toFixed(6) + ', ' + pos.lng.toFixed(6));
+        if (window.AndroidMapBridge) {
+          window.AndroidMapBridge.onPinChanged(pos.lat, pos.lng);
+        }
+      });
+    } else {
+      marker.setLatLng([lat, lng]);
+      if (marker.dragging) {
+        if (isReadOnly) marker.dragging.disable();
+        else marker.dragging.enable();
+      }
+    }
+    setBannerText('Titik Koordinat: ' + Number(lat).toFixed(6) + ', ' + Number(lng).toFixed(6));
+    if (panTo) {
+      map.setView([lat, lng], Math.max(map.getZoom(), 18));
+    }
+    if (notifyAndroid && window.AndroidMapBridge) {
+      window.AndroidMapBridge.onPinChanged(lat, lng);
+    }
+    map.invalidateSize(true);
+  }
+
+  window.setCustomerPin = function(lat, lng, panTo) {
+    var nLat = Number(lat);
+    var nLng = Number(lng);
+    if (!isNaN(nLat) && !isNaN(nLng) && Math.abs(nLat) > 0.0001) {
+      if (!map || typeof L === 'undefined') {
+        window.__pendingPin = { lat: nLat, lng: nLng, panTo: true, notifyAndroid: false };
+        return;
+      }
+      updateMarker(nLat, nLng, true, false);
+    }
+  };
+
+  window.clearCustomerPin = function() {
+    window.__pendingPin = null;
+    if (marker && map) {
+      map.removeLayer(marker);
+      marker = null;
+    }
+    setBannerText(isReadOnly ? 'Pratinjau peta lokasi pelanggan' : 'Ketuk peta atau geser pin untuk menentukan titik koordinat pelanggan');
+  };
+
+  function initLeafletMap() {
+    if (map || typeof L === 'undefined') return;
+    var initLat = (window.__pendingPin && !isNaN(window.__pendingPin.lat)) ? window.__pendingPin.lat : defaultLat;
+    var initLng = (window.__pendingPin && !isNaN(window.__pendingPin.lng)) ? window.__pendingPin.lng : defaultLng;
+    var initZoom = (window.__pendingPin && !isNaN(window.__pendingPin.lat)) ? 18 : 14;
+
+    map = L.map('map', {
+      center: [initLat, initLng],
+      zoom: initZoom,
+      zoomControl: true
+    });
+
+    switchTileMode(currentMode);
+
+    map.on('click', function(e) {
+      if (isReadOnly) {
+        if (window.AndroidMapBridge && window.AndroidMapBridge.onMapTappedInReadOnly) {
+          window.AndroidMapBridge.onMapTappedInReadOnly();
+        }
+        return;
+      }
+      updateMarker(e.latlng.lat, e.latlng.lng, false, true);
+    });
+
+    if (window.__pendingPin) {
+      var p = window.__pendingPin;
+      window.__pendingPin = null;
+      updateMarker(p.lat, p.lng, true, Boolean(p.notifyAndroid));
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(function() {
+        if (map) map.invalidateSize(true);
+      }).observe(document.getElementById('map'));
+    }
+
+    setTimeout(function() { if (map) map.invalidateSize(true); }, 100);
+    setTimeout(function() { if (map) map.invalidateSize(true); }, 350);
+    setTimeout(function() { if (map) map.invalidateSize(true); }, 800);
+    setTimeout(function() { if (map) map.invalidateSize(true); }, 1500);
+  }
+
+  (function loadLeafletWithFallback() {
+    var urls = [
+      'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+      'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js'
+    ];
+    var idx = 0;
+    function tryNext() {
+      if (typeof L !== 'undefined') {
+        initLeafletMap();
+        return;
+      }
+      if (idx >= urls.length) {
+        setBannerText('Gagal memuat pustaka peta. Periksa koneksi internet.');
+        return;
+      }
+      var s = document.createElement('script');
+      s.src = urls[idx++];
+      s.onload = function() { initLeafletMap(); };
+      s.onerror = function() { tryNext(); };
+      document.head.appendChild(s);
+    }
+    tryNext();
+  })();
+</script>
+</body>
+</html>
