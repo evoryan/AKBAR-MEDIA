@@ -74,6 +74,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             ?: remoteMessage.data["body"] 
             ?: ""
 
+        if (remoteMessage.data["type"] == "global_broadcast") {
+            com.example.ui.data.SettingsManager.syncSettingsFromRemote(applicationContext)
+        }
+
         if (title.isNotBlank() || body.isNotBlank()) {
             sendNotification(title, body, remoteMessage.data)
         }

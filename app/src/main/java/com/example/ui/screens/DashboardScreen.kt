@@ -110,19 +110,11 @@ fun DashboardScreen(
         coroutineScope.launch {
             while (true) {
                 try {
-                    val firstInfo = com.example.ui.data.SettingsManager.tenantInfos.firstOrNull()
-                    if (firstInfo != null && firstInfo != com.example.ui.data.SettingsManager.lastNotifiedInfo) {
-                        com.example.ui.data.SettingsManager.lastNotifiedInfo = firstInfo
-                        com.example.ui.data.NotificationHelper.showNotification(
-                            context = mContext,
-                            title = "Informasi Baru dari Super Admin",
-                            body = firstInfo
-                        )
-                    }
+                    com.example.ui.data.SettingsManager.syncSettingsFromRemote(mContext)
                 } catch (e: Exception) {
                     // Ignore silent fail
                 }
-                kotlinx.coroutines.delay(10000) // Check every 10 seconds
+                kotlinx.coroutines.delay(8000) // Sync & check announcements every 8 seconds
             }
         }
 
@@ -172,6 +164,7 @@ fun DashboardScreen(
                     Text(com.example.ui.data.SettingsManager.companyName, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A))
                     Spacer(modifier = Modifier.width(8.dp))
                     IconButton(onClick = { 
+                        com.example.ui.data.SettingsManager.syncSettingsFromRemote(mContext)
                         viewModel.fetchDashboardSummary()
                         Toast.makeText(mContext, "Refreshing data...", Toast.LENGTH_SHORT).show()
                     }, modifier = Modifier.size(24.dp)) {
@@ -202,13 +195,16 @@ fun DashboardScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 160.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(cardBg)
                 .border(1.dp, primaryBg.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
                 .clickable { onNavigateToInfoTenant() }
                 .padding(16.dp)
         ) {
+            val tenantInfos by com.example.ui.data.SettingsManager.tenantInfosFlow.collectAsState()
+            val globalAnnouncements by com.example.ui.data.SettingsManager.globalAnnouncementsFlow.collectAsState()
+            val totalAnnouncementsCount = globalAnnouncements.size + tenantInfos.size
+
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -225,25 +221,24 @@ fun DashboardScreen(
                             color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A)
                         )
                     }
-                    Text("Detail", fontSize = 11.sp, color = primaryBg, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (totalAnnouncementsCount > 0) "$totalAnnouncementsCount Info • Detail" else "Detail",
+                        fontSize = 11.sp,
+                        color = primaryBg,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    val tenantInfos by com.example.ui.data.SettingsManager.tenantInfosFlow.collectAsState()
-                    val globalAnnouncements by com.example.ui.data.SettingsManager.globalAnnouncementsFlow.collectAsState()
-
                     // PEMBERITAHUAN GLOBAL DARI MASTER PANEL (akbar2026) DENGAN WARNA FONT KHUSUS
                     if (globalAnnouncements.isNotEmpty()) {
                         globalAnnouncements.forEach { broadcast ->
                             Surface(
                                 color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
                                     androidx.compose.ui.graphics.Color(0xFF78350F).copy(alpha = 0.35f) else androidx.compose.ui.graphics.Color(0xFFFEF3C7),
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 border = androidx.compose.foundation.BorderStroke(
                                     1.dp, 
                                     if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFF59E0B) else androidx.compose.ui.graphics.Color(0xFFD97706)
@@ -251,10 +246,10 @@ fun DashboardScreen(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.Top
                                 ) {
-                                    Text("📢 ", fontSize = 12.sp)
+                                    Text("📢 ", fontSize = 13.sp)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "[PUSAT] ${broadcast.message}",
@@ -264,11 +259,12 @@ fun DashboardScreen(
                                             fontWeight = FontWeight.Bold,
                                             lineHeight = 16.sp
                                         )
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "Pemberitahuan Master (${broadcast.priority})",
+                                            text = "${broadcast.title.ifBlank { "PENGUMUMAN PUSAT" }} (${broadcast.priority}) • Pengirim: ${broadcast.author.ifBlank { "akbar2026" }}",
                                             color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
                                                 androidx.compose.ui.graphics.Color(0xFFFCD34D) else androidx.compose.ui.graphics.Color(0xFF92400E),
-                                            fontSize = 9.sp
+                                            fontSize = 10.sp
                                         )
                                     }
                                 }

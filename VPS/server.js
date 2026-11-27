@@ -3935,21 +3935,10 @@ app.get('/api/settings', async (req, res) => {
             settings[row.setting_key] = row.setting_value;
         }
 
-        // Sertakan pengumuman master akbar2026 ke seluruh database tenant
+        // Sertakan pengumuman master akbar2026 ke seluruh database tenant dengan ID ternormalisasi sebagai String
         try {
-            await masterPool.query(`CREATE TABLE IF NOT EXISTS global_announcements (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                title VARCHAR(150) DEFAULT 'PENGUMUMAN PUSAT',
-                message TEXT NOT NULL,
-                priority VARCHAR(50) DEFAULT 'PENTING',
-                author VARCHAR(100) DEFAULT 'akbar2026',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )`).catch(() => {});
-
-            const [masterAnnouncements] = await masterPool.query("SELECT id, title, message, priority, author, created_at FROM global_announcements ORDER BY id DESC LIMIT 20");
-            if (masterAnnouncements && masterAnnouncements.length > 0) {
-                settings['global_master_announcements'] = JSON.stringify(masterAnnouncements);
-            }
+            const masterAnnouncements = await getNormalizedGlobalAnnouncements();
+            settings['global_master_announcements'] = JSON.stringify(masterAnnouncements);
         } catch (err) {
             console.error("Error loading global announcements for settings:", err.message);
         }
@@ -3960,6 +3949,141 @@ app.get('/api/settings', async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
+
+function normalizeGlobalAnnouncementItem(r, idx = 0) {
+    if (!r || typeof r !== 'object') return null;
+    const msg = String(r.message || '').trim();
+    if (!msg) return null;
+    let formattedDate = '';
+    if (r.created_at) {
+        if (r.created_at instanceof Date) {
+            formattedDate = r.created_at.toISOString().replace('T', ' ').substring(0, 16);
+        } else {
+            formattedDate = String(r.created_at).replace('T', ' ').substring(0, 19);
+        }
+    }
+    return {
+        id: String(r.id !== undefined && r.id !== null ? r.id : (Date.now() + idx)),
+        title: String(r.title || 'PENGUMUMAN PUSAT (MASTER)').trim() || 'PENGUMUMAN PUSAT (MASTER)',
+        message: msg,
+        priority: String(r.priority || 'PENTING').trim() || 'PENTING',
+        author: String(r.author || 'akbar2026').trim() || 'akbar2026',
+        created_at: formattedDate
+    };
+}
+
+async function getNormalizedGlobalAnnouncements() {
+    await masterPool.query(`CREATE TABLE IF NOT EXISTS global_announcements (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        title VARCHAR(150) DEFAULT 'PENGUMUMAN PUSAT',
+        message TEXT NOT NULL,
+        priority VARCHAR(50) DEFAULT 'PENTING',
+        author VARCHAR(100) DEFAULT 'akbar2026',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )`).catch(() => {});
+
+    const [rows] = await masterPool.query(
+        "SELECT id, title, message, priority, author, created_at FROM global_announcements ORDER BY id DESC LIMIT 20"
+    ).catch(() => [[]]);
+
+    if (rows && rows.length > 0) {
+        return rows.map((r, i) => normalizeGlobalAnnouncementItem(r, i)).filter(Boolean);
+    }
+
+    // Fallback: periksa app_settings di masterPool atau akbarmedia jika disimpan lewat /api/settings/global_master_announcements
+    const candidatePools = [masterPool];
+    try {
+        const akbarPool = getTenantPool('akbarmedia');
+        if (akbarPool) candidatePools.push(akbarPool);
+    } catch (_) {}
+
+    for (const pool of candidatePools) {
+        try {
+            const [sRows] = await pool.query(
+                "SELECT setting_value FROM app_settings WHERE setting_key = 'global_master_announcements' LIMIT 1"
+            ).catch(() => [[]]);
+            if (sRows && sRows.length > 0 && sRows[0].setting_value) {
+                const parsed = JSON.parse(sRows[0].setting_value);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    const normalized = parsed.map((r, i) => normalizeGlobalAnnouncementItem(r, i)).filter(Boolean);
+                    if (normalized.length > 0) return normalized;
+                }
+            }
+        } catch (_) {}
+    }
+
+    return [];
+}
+
+async function syncGlobalAnnouncementsToAllTenants(listOrJsonStr, triggerFcm = false, latestItem = null) {
+    let normalizedList = [];
+    try {
+        const rawList = typeof listOrJsonStr === 'string' ? JSON.parse(listOrJsonStr) : listOrJsonStr;
+        if (Array.isArray(rawList)) {
+            normalizedList = rawList.map((r, i) => normalizeGlobalAnnouncementItem(r, i)).filter(Boolean);
+        }
+    } catch (_) {
+        normalizedList = [];
+    }
+
+    const jsonStr = JSON.stringify(normalizedList);
+
+    try {
+        await masterPool.query(`CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key VARCHAR(100) PRIMARY KEY,
+            setting_value TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )`).catch(() => {});
+
+        await masterPool.query(
+            `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+            [jsonStr]
+        ).catch(() => {});
+
+        const [users] = await masterPool.query("SELECT DISTINCT db_name FROM users WHERE db_name IS NOT NULL AND db_name != ''").catch(() => [[]]);
+        const dbSet = new Set(['akbarmedia', 'app_db']);
+        for (const u of users) {
+            if (u.db_name && u.db_name !== 'akbar_media_master') {
+                dbSet.add(u.db_name);
+            }
+        }
+
+        for (const dbName of dbSet) {
+            try {
+                const tenantPool = getTenantPool(dbName);
+                if (!tenantPool) continue;
+                await tenantPool.query(`CREATE TABLE IF NOT EXISTS app_settings (
+                    setting_key VARCHAR(100) PRIMARY KEY,
+                    setting_value TEXT,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                )`).catch(() => {});
+                await tenantPool.query(
+                    `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
+                     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+                    [jsonStr]
+                ).catch(() => {});
+
+                if (triggerFcm && latestItem && latestItem.message) {
+                    sendTenantNotification(
+                        dbName,
+                        `📢 ${latestItem.title || 'PENGUMUMAN PUSAT'} (${latestItem.priority || 'PENTING'})`,
+                        `[PUSAT] ${latestItem.message}`,
+                        {
+                            type: 'global_broadcast',
+                            broadcast_id: String(latestItem.id || Date.now()),
+                            priority: String(latestItem.priority || 'PENTING')
+                        }
+                    ).catch(() => {});
+                }
+            } catch (_) {}
+        }
+    } catch (err) {
+        console.warn("syncGlobalAnnouncementsToAllTenants warning:", err.message);
+    }
+
+    return normalizedList;
+}
 
 app.post('/api/settings', async (req, res) => {
     try {
@@ -3975,11 +4099,15 @@ app.post('/api/settings', async (req, res) => {
         }
 
         if (payload.key && payload.value !== undefined) {
+            const strVal = typeof payload.value === 'object' ? JSON.stringify(payload.value) : String(payload.value);
             await req.pool.query(
                 `INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
                  ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-                [String(payload.key), String(payload.value)]
+                [String(payload.key), strVal]
             );
+            if (payload.key === 'global_master_announcements') {
+                await syncGlobalAnnouncementsToAllTenants(strVal, false);
+            }
         } else {
             for (const [k, v] of Object.entries(payload)) {
                 if (k && v !== undefined && v !== null) {
@@ -3989,6 +4117,9 @@ app.post('/api/settings', async (req, res) => {
                          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
                         [String(k), strVal]
                     );
+                    if (k === 'global_master_announcements') {
+                        await syncGlobalAnnouncementsToAllTenants(strVal, false);
+                    }
                 }
             }
         }
@@ -4018,29 +4149,26 @@ app.post('/api/settings/:key', async (req, res) => {
         );
 
         if (key === 'global_master_announcements') {
+            const syncedList = await syncGlobalAnnouncementsToAllTenants(strVal, true, null);
+            // Sinkronkan juga ke tabel global_announcements di masterPool
             try {
-                // Simpan juga ke app_settings di masterPool
-                await masterPool.query(
-                    `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-                     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-                    [strVal]
-                ).catch(() => {});
-
-                // Sinkronkan ke app_settings semua tenant pool
-                const [users] = await masterPool.query("SELECT DISTINCT db_name FROM users WHERE db_name IS NOT NULL AND db_name != ''");
-                for (const u of users) {
-                    if (u.db_name && u.db_name !== 'akbar_media_master') {
-                        try {
-                            const tenantPool = getTenantPool(u.db_name);
-                            await tenantPool.query(
-                                `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-                                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-                                [strVal]
-                            ).catch(() => {});
-                        } catch (tenantErr) {}
-                    }
+                await masterPool.query(`CREATE TABLE IF NOT EXISTS global_announcements (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    title VARCHAR(150) DEFAULT 'PENGUMUMAN PUSAT',
+                    message TEXT NOT NULL,
+                    priority VARCHAR(50) DEFAULT 'PENTING',
+                    author VARCHAR(100) DEFAULT 'akbar2026',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )`).catch(() => {});
+                await masterPool.query("DELETE FROM global_announcements").catch(() => {});
+                for (let i = syncedList.length - 1; i >= 0; i--) {
+                    const item = syncedList[i];
+                    await masterPool.query(
+                        "INSERT INTO global_announcements (title, message, priority, author) VALUES (?, ?, ?, ?)",
+                        [item.title, item.message, item.priority, item.author || 'akbar2026']
+                    ).catch(() => {});
                 }
-            } catch (err) {}
+            } catch (_) {}
         }
 
         res.json({ message: `Pengaturan ${key} berhasil disimpan`, success: true });
@@ -4462,17 +4590,8 @@ app.post('/api/manage-tenant/delete', requireMasterSuperAdmin, async (req, res) 
 // 12. PEMBERITAHUAN GLOBAL KE SELURUH DATABASE & USER (Broadcast dari Master Panel akbar2026)
 app.get('/api/manage-tenant/broadcast', requireMasterSuperAdmin, async (req, res) => {
     try {
-        await masterPool.query(`CREATE TABLE IF NOT EXISTS global_announcements (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            title VARCHAR(150) DEFAULT 'PENGUMUMAN PUSAT',
-            message TEXT NOT NULL,
-            priority VARCHAR(50) DEFAULT 'PENTING',
-            author VARCHAR(100) DEFAULT 'akbar2026',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )`).catch(() => {});
-
-        const [rows] = await masterPool.query("SELECT id, title, message, priority, author, created_at FROM global_announcements ORDER BY id DESC LIMIT 50");
-        res.json(rows);
+        const list = await getNormalizedGlobalAnnouncements();
+        res.json(list);
     } catch (error) {
         console.error("API Error GET /api/manage-tenant/broadcast:", error.message);
         res.status(500).json({ error: error.message });
@@ -4504,45 +4623,17 @@ app.post('/api/manage-tenant/broadcast', requireMasterSuperAdmin, async (req, re
             [cleanTitle, cleanMsg, cleanPriority]
         );
 
-        // Ambil semua pengumuman aktif dan simpan ke app_settings master
         const [allRows] = await masterPool.query("SELECT id, title, message, priority, author, created_at FROM global_announcements ORDER BY id DESC LIMIT 20");
-        const jsonStr = JSON.stringify(allRows);
+        const normalizedRows = allRows.map((r, i) => normalizeGlobalAnnouncementItem(r, i)).filter(Boolean);
+        const latestItem = normalizedRows[0] || {
+            id: String(insertResult.insertId),
+            title: cleanTitle,
+            message: cleanMsg,
+            priority: cleanPriority,
+            author: 'akbar2026'
+        };
 
-        await masterPool.query(`CREATE TABLE IF NOT EXISTS app_settings (
-            setting_key VARCHAR(100) PRIMARY KEY,
-            setting_value TEXT,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        )`).catch(() => {});
-
-        await masterPool.query(
-            `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-            [jsonStr]
-        );
-
-        // Sinkronkan juga langsung ke app_settings tiap database tenant yang ada
-        try {
-            const [users] = await masterPool.query("SELECT DISTINCT db_name FROM users WHERE db_name IS NOT NULL AND db_name != ''");
-            for (const u of users) {
-                if (u.db_name && u.db_name !== 'akbar_media_master') {
-                    try {
-                        const tenantPool = getTenantPool(u.db_name);
-                        await tenantPool.query(`CREATE TABLE IF NOT EXISTS app_settings (
-                            setting_key VARCHAR(100) PRIMARY KEY,
-                            setting_value TEXT,
-                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-                        )`).catch(() => {});
-                        await tenantPool.query(
-                            `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-                             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-                            [jsonStr]
-                        ).catch(() => {});
-                    } catch (tenantErr) {}
-                }
-            }
-        } catch (syncErr) {
-            console.warn("Notice: Sync broadcast to individual tenant pools partially skipped:", syncErr.message);
-        }
+        await syncGlobalAnnouncementsToAllTenants(normalizedRows, true, latestItem);
 
         res.json({
             success: true,
@@ -4559,33 +4650,9 @@ app.delete('/api/manage-tenant/broadcast/:id', requireMasterSuperAdmin, async (r
     const id = req.params.id;
     try {
         await masterPool.query("DELETE FROM global_announcements WHERE id = ?", [id]);
-        
-        // Perbarui cache di master app_settings
         const [allRows] = await masterPool.query("SELECT id, title, message, priority, author, created_at FROM global_announcements ORDER BY id DESC LIMIT 20");
-        const jsonStr = JSON.stringify(allRows);
-
-        await masterPool.query(
-            `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-            [jsonStr]
-        );
-
-        // Sinkronkan update penghapusan ke app_settings semua tenant pool
-        try {
-            const [users] = await masterPool.query("SELECT DISTINCT db_name FROM users WHERE db_name IS NOT NULL AND db_name != ''");
-            for (const u of users) {
-                if (u.db_name && u.db_name !== 'akbar_media_master') {
-                    try {
-                        const tenantPool = getTenantPool(u.db_name);
-                        await tenantPool.query(
-                            `INSERT INTO app_settings (setting_key, setting_value) VALUES ('global_master_announcements', ?)
-                             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-                            [jsonStr]
-                        ).catch(() => {});
-                    } catch (tenantErr) {}
-                }
-            }
-        } catch (syncErr) {}
+        const normalizedRows = allRows.map((r, i) => normalizeGlobalAnnouncementItem(r, i)).filter(Boolean);
+        await syncGlobalAnnouncementsToAllTenants(normalizedRows, false, null);
 
         res.json({
             success: true,

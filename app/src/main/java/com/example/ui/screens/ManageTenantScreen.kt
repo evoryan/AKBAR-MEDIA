@@ -204,7 +204,7 @@ fun ManageTenantScreen(
                             ApiClient.apiService.getAppSettings()
                         }
                         val jsonStr = settings["global_master_announcements"] ?: "[]"
-                        Json.decodeFromString<List<GlobalAnnouncement>>(jsonStr)
+                        com.example.ui.data.SettingsManager.parseGlobalAnnouncementsJson(jsonStr)
                     } catch (_: Exception) {
                         com.example.ui.data.SettingsManager.globalAnnouncements
                     }
@@ -983,16 +983,7 @@ fun ManageTenantScreen(
                                                 val cleanTitle = broadcastTitle.trim().ifBlank { "PENGUMUMAN PUSAT (MASTER)" }
                                                 val cleanMsg = broadcastMessage.trim()
                                                 val simpleDate = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-                                                val newAnnouncement = GlobalAnnouncement(
-                                                    id = System.currentTimeMillis().toString(),
-                                                    title = cleanTitle,
-                                                    message = cleanMsg,
-                                                    priority = broadcastPriority,
-                                                    author = "akbar2026",
-                                                    created_at = simpleDate
-                                                )
-
-                                                var success = false
+                                                var createdId = System.currentTimeMillis().toString()
                                                 var respMessage = "Pemberitahuan berhasil dikirimkan ke seluruh database dan pengguna aplikasi!"
 
                                                 // 1. Coba endpoint khusus broadcast
@@ -1006,31 +997,48 @@ fun ManageTenantScreen(
                                                         ApiClient.apiService.sendGlobalBroadcast(req)
                                                     }
                                                     respMessage = resp.message ?: respMessage
-                                                    success = true
                                                 } catch (_: Exception) {
-                                                    // 2. Fallback otomatis jika 404: Simpan langsung ke app_settings global_master_announcements
-                                                    try {
-                                                        val currentList = broadcastsList.toMutableList()
-                                                        currentList.removeAll { it.id == newAnnouncement.id }
-                                                        currentList.add(0, newAnnouncement)
-                                                        val jsonStr = Json.encodeToString(currentList)
-                                                        withContext(Dispatchers.IO) {
-                                                            ApiClient.apiService.saveAppSetting("global_master_announcements", mapOf("value" to jsonStr))
-                                                        }
-                                                        broadcastsList = currentList
-                                                        com.example.ui.data.SettingsManager.globalAnnouncements = currentList
-                                                        success = true
-                                                    } catch (dbErr: Exception) {
-                                                        throw dbErr
-                                                    }
+                                                    // Lanjut ke propagasi app_settings seluruh database tenant
                                                 }
 
-                                                if (success) {
-                                                    operationResultMsg = "✅ BERHASIL DISIARKAN!\n\n$respMessage"
-                                                    broadcastMessage = ""
-                                                    loadBroadcasts()
-                                                    com.example.ui.data.SettingsManager.syncSettingsFromRemote(context)
+                                                val newAnnouncement = GlobalAnnouncement(
+                                                    id = createdId,
+                                                    title = cleanTitle,
+                                                    message = cleanMsg,
+                                                    priority = broadcastPriority,
+                                                    author = "akbar2026",
+                                                    created_at = simpleDate
+                                                )
+
+                                                val currentList = broadcastsList.toMutableList()
+                                                currentList.removeAll { it.id == newAnnouncement.id || (it.message == newAnnouncement.message && it.title == newAnnouncement.title) }
+                                                currentList.add(0, newAnnouncement)
+                                                val jsonStr = com.example.ui.data.SettingsManager.encodeGlobalAnnouncementsJson(currentList)
+
+                                                val allTenants = if (tenantsList.isNotEmpty()) {
+                                                    tenantsList
+                                                } else {
+                                                    try {
+                                                        withContext(Dispatchers.IO) { ApiClient.apiService.getTenantsList() }
+                                                    } catch (_: Exception) { emptyList() }
                                                 }
+
+                                                com.example.ui.data.SettingsManager.propagateGlobalBroadcastToAllTenants(allTenants, jsonStr)
+
+                                                broadcastsList = currentList
+                                                com.example.ui.data.SettingsManager.globalAnnouncements = currentList
+                                                val sig = "${newAnnouncement.id}_${newAnnouncement.title}_${newAnnouncement.message.hashCode()}"
+                                                com.example.ui.data.SettingsManager.lastNotifiedGlobalBroadcastSig = sig
+                                                com.example.ui.data.NotificationHelper.showNotification(
+                                                    context = context,
+                                                    title = "📢 $cleanTitle ($broadcastPriority)",
+                                                    body = "[PUSAT] $cleanMsg"
+                                                )
+
+                                                operationResultMsg = "✅ BERHASIL DISIARKAN!\n\n$respMessage"
+                                                broadcastMessage = ""
+                                                loadBroadcasts()
+                                                com.example.ui.data.SettingsManager.syncSettingsFromRemote(context)
                                             } catch (e: Exception) {
                                                 operationResultMsg = "❌ GAGAL MENGIRIM PEMBERITAHUAN:\n${e.localizedMessage ?: e.message}"
                                             } finally {
@@ -1991,15 +1999,24 @@ fun ManageTenantScreen(
                                     }
                                     respMessage = res.message ?: respMessage
                                 } catch (_: Exception) {
-                                    // Fallback: hapus dari list di app_settings MySQL
-                                    val updatedList = broadcastsList.filter { it.id != b.id }
-                                    val jsonStr = Json.encodeToString(updatedList)
-                                    withContext(Dispatchers.IO) {
-                                        ApiClient.apiService.saveAppSetting("global_master_announcements", mapOf("value" to jsonStr))
-                                    }
-                                    broadcastsList = updatedList
-                                    com.example.ui.data.SettingsManager.globalAnnouncements = updatedList
+                                    // Lanjut hapus dari app_settings seluruh database tenant
                                 }
+
+                                val updatedList = broadcastsList.filter { it.id != b.id && !(it.message == b.message && it.title == b.title) }
+                                val jsonStr = com.example.ui.data.SettingsManager.encodeGlobalAnnouncementsJson(updatedList)
+                                val allTenants = if (tenantsList.isNotEmpty()) {
+                                    tenantsList
+                                } else {
+                                    try {
+                                        withContext(Dispatchers.IO) { ApiClient.apiService.getTenantsList() }
+                                    } catch (_: Exception) { emptyList() }
+                                }
+
+                                com.example.ui.data.SettingsManager.propagateGlobalBroadcastToAllTenants(allTenants, jsonStr)
+
+                                broadcastsList = updatedList
+                                com.example.ui.data.SettingsManager.globalAnnouncements = updatedList
+
                                 operationResultMsg = "✅ BERHASIL DIHAPUS:\n\n$respMessage"
                                 broadcastToDelete = null
                                 loadBroadcasts()

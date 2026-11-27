@@ -661,12 +661,13 @@ private fun CollectorSystemAndTenantCard(
                         .border(1.dp, collectorColor.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
+                    val totalCount = globalAnnouncements.size + tenantInfos.size
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = if (tenantInfos.isNotEmpty()) "${tenantInfos.size} Pengumuman" else "Detail",
+                            text = if (totalCount > 0) "$totalCount Pengumuman" else "Detail",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = collectorColor
@@ -713,12 +714,12 @@ private fun CollectorSystemAndTenantCard(
                                     text = "[PUSAT] ${broadcast.message}",
                                     fontSize = 11.sp,
                                     color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
-                                        androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309), // Distinct Amber font color!
+                                        androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309),
                                     lineHeight = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Dibuat oleh: Master Admin akbar2026 (${broadcast.priority})",
+                                    text = "${broadcast.title.ifBlank { "PENGUMUMAN PUSAT" }} (${broadcast.priority}) • Master Admin ${broadcast.author.ifBlank { "akbar2026" }}",
                                     fontSize = 9.sp,
                                     color = androidx.compose.ui.graphics.Color(0xFFFCD34D),
                                     modifier = Modifier.padding(top = 2.dp)

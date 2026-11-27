@@ -44,6 +44,8 @@ object SettingsManager {
         return true
     }
 
+    private var isRealtimePollingStarted = false
+
     fun init(context: Context) {
         appContext = context.applicationContext
         prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -54,6 +56,25 @@ object SettingsManager {
         reloadTenantInfosForActiveDatabase()
         restoreInvoiceSettingsIfPresent(context)
         syncSettingsFromRemote(context)
+        startRealtimeAnnouncementPolling(context.applicationContext)
+    }
+
+    fun startRealtimeAnnouncementPolling(context: Context) {
+        if (isRealtimePollingStarted) return
+        isRealtimePollingStarted = true
+        CoroutineScope(Dispatchers.IO).launch {
+            while (true) {
+                kotlinx.coroutines.delay(8000)
+                try {
+                    val hasToken = !UserSession.currentUser.value?.token.isNullOrBlank() ||
+                        !context.getSharedPreferences("user_prefs", Context.MODE_PRIVATE)
+                            .getString("user_token", null).isNullOrBlank()
+                    if (hasToken) {
+                        syncSettingsFromRemote(context)
+                    }
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private const val KEY_APPLIED_APP_VERSION = "applied_app_version"
@@ -450,6 +471,15 @@ object SettingsManager {
                         try {
                             val list = kotlinx.serialization.json.Json.decodeFromString<List<String>>(remoteTenantJson)
                             tenantInfosFlow.value = list
+                            val firstInfo = list.firstOrNull()?.trim()
+                            if (!firstInfo.isNullOrBlank() && firstInfo != lastNotifiedInfo) {
+                                lastNotifiedInfo = firstInfo
+                                NotificationHelper.showNotification(
+                                    context = ctx,
+                                    title = "Informasi Baru dari Super Admin",
+                                    body = firstInfo
+                                )
+                            }
                             android.util.Log.d("SettingsManager", "Isolasi Tenant DB: Sinkronisasi remote berhasil untuk [$currentDb] (${list.size} info)")
                         } catch (e: Exception) {
                             // Ignore
@@ -457,16 +487,34 @@ object SettingsManager {
                     }
 
                     // Sinkronisasi pengumuman global master akbar2026 untuk seluruh user & DB
-                    remote["global_master_announcements"]?.let { remoteBroadcastJson ->
-                        if (remoteBroadcastJson.isNotBlank()) {
-                            editor.putString(KEY_GLOBAL_ANNOUNCEMENTS, remoteBroadcastJson)
-                            try {
-                                val broadcastList = kotlinx.serialization.json.Json.decodeFromString<List<com.example.ui.data.remote.GlobalAnnouncement>>(remoteBroadcastJson)
-                                globalAnnouncementsFlow.value = broadcastList
-                                android.util.Log.d("SettingsManager", "Pengumuman Master Global berhasil dimuat: ${broadcastList.size} pesan")
-                            } catch (e: Exception) {
-                                // Ignore
+                    var resolvedBroadcastJson = remote["global_master_announcements"]
+                    if (resolvedBroadcastJson.isNullOrBlank()) {
+                        resolvedBroadcastJson = fetchMasterBroadcastFallbackIfNeeded(ctx)
+                    }
+
+                    if (!resolvedBroadcastJson.isNullOrBlank()) {
+                        val broadcastList = parseGlobalAnnouncementsJson(resolvedBroadcastJson)
+                        val normalizedJson = encodeGlobalAnnouncementsJson(broadcastList)
+                        editor.putString(KEY_GLOBAL_ANNOUNCEMENTS, normalizedJson)
+                        globalAnnouncementsFlow.value = broadcastList
+
+                        val latest = broadcastList.firstOrNull()
+                        if (latest != null && latest.message.isNotBlank()) {
+                            val sig = "${latest.id}_${latest.title}_${latest.message.hashCode()}"
+                            if (sig != lastNotifiedGlobalBroadcastSig) {
+                                lastNotifiedGlobalBroadcastSig = sig
+                                NotificationHelper.showNotification(
+                                    context = ctx,
+                                    title = "📢 ${latest.title.ifBlank { "PENGUMUMAN PUSAT" }} (${latest.priority.ifBlank { "PENTING" }})",
+                                    body = "[PUSAT] ${latest.message}"
+                                )
                             }
+                        }
+                        android.util.Log.d("SettingsManager", "Pengumuman Master Global berhasil dimuat: ${broadcastList.size} pesan")
+                    } else if (globalAnnouncementsFlow.value.isEmpty()) {
+                        val cached = globalAnnouncements
+                        if (cached.isNotEmpty()) {
+                            globalAnnouncementsFlow.value = cached
                         }
                     }
 
@@ -819,22 +867,177 @@ object SettingsManager {
 
     private const val KEY_GLOBAL_ANNOUNCEMENTS = "global_master_announcements"
 
+    fun parseGlobalAnnouncementsJson(jsonStr: String?): List<com.example.ui.data.remote.GlobalAnnouncement> {
+        if (jsonStr.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(jsonStr)
+            val result = mutableListOf<com.example.ui.data.remote.GlobalAnnouncement>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val msg = obj.optString("message", "").trim()
+                if (msg.isBlank()) continue
+                val rawId = obj.opt("id")?.toString()?.trim().orEmpty()
+                val safeId = if (rawId.isNotBlank() && rawId != "null") rawId else "${i + 1}_${msg.hashCode()}"
+                val title = obj.optString("title", "PENGUMUMAN PUSAT (MASTER)").trim().ifBlank { "PENGUMUMAN PUSAT (MASTER)" }
+                val priority = obj.optString("priority", "PENTING").trim().ifBlank { "PENTING" }
+                val author = obj.optString("author", "akbar2026").trim().ifBlank { "akbar2026" }
+                val rawCreated = obj.opt("created_at")?.toString()?.trim().orEmpty()
+                val created = if (rawCreated.isNotBlank() && rawCreated != "null") {
+                    rawCreated.replace("T", " ").take(19)
+                } else null
+                result.add(
+                    com.example.ui.data.remote.GlobalAnnouncement(
+                        id = safeId,
+                        title = title,
+                        message = msg,
+                        priority = priority,
+                        author = author,
+                        created_at = created
+                    )
+                )
+            }
+            result
+        } catch (e: Exception) {
+            android.util.Log.w("SettingsManager", "Gagal parse global_master_announcements: ${e.message}")
+            emptyList()
+        }
+    }
+
+    fun encodeGlobalAnnouncementsJson(list: List<com.example.ui.data.remote.GlobalAnnouncement>): String {
+        return try {
+            val arr = org.json.JSONArray()
+            for (item in list) {
+                if (item.message.isBlank()) continue
+                val obj = org.json.JSONObject().apply {
+                    put("id", item.id.ifBlank { System.currentTimeMillis().toString() })
+                    put("title", item.title.ifBlank { "PENGUMUMAN PUSAT (MASTER)" })
+                    put("message", item.message.trim())
+                    put("priority", item.priority.ifBlank { "PENTING" })
+                    put("author", item.author.ifBlank { "akbar2026" })
+                    put("created_at", item.created_at ?: "")
+                }
+                arr.put(obj)
+            }
+            arr.toString()
+        } catch (e: Exception) {
+            "[]"
+        }
+    }
+
+    private fun fetchMasterBroadcastFallbackIfNeeded(context: Context): String? {
+        return try {
+            val savedAccounts = UserSession.getSavedAccounts(context)
+            val masterAcc = savedAccounts.firstOrNull {
+                it.username.equals("akbar2026", ignoreCase = true) ||
+                    it.db_name.equals("akbarmedia", ignoreCase = true)
+            } ?: return null
+            val token = masterAcc.token?.takeIf { it.isNotBlank() } ?: return null
+            val base = apiBaseUrl.removeSuffix("/")
+            val url = java.net.URL("$base/api/settings")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode == java.net.HttpURLConnection.HTTP_OK) {
+                val respText = conn.inputStream.bufferedReader().use { it.readText() }
+                val jsonObj = org.json.JSONObject(respText)
+                val broadcastStr = jsonObj.optString("global_master_announcements", "").takeIf { it.isNotBlank() }
+                if (!broadcastStr.isNullOrBlank()) {
+                    // Simpan otomatis ke app_settings database tenant aktif agar seluruh user di DB ini juga menerimanya
+                    CoroutineScope(Dispatchers.IO).launch {
+                        try {
+                            com.example.ui.data.remote.ApiClient.apiService.saveAppSetting(
+                                "global_master_announcements",
+                                mapOf("value" to broadcastStr)
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
+                broadcastStr
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun propagateGlobalBroadcastToAllTenants(
+        tenants: List<com.example.ui.data.remote.TenantItem>,
+        jsonStr: String
+    ) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val base = apiBaseUrl.removeSuffix("/")
+        // Simpan ke DB aktif saat ini terlebih dahulu
+        try {
+            com.example.ui.data.remote.ApiClient.apiService.saveAppSetting(
+                "global_master_announcements",
+                mapOf("value" to jsonStr)
+            )
+        } catch (_: Exception) {}
+
+        val distinctTenants = tenants
+            .filter { it.db_name.isNotBlank() && it.username.isNotBlank() && !it.password.isNullOrBlank() }
+            .distinctBy { it.db_name.lowercase() }
+
+        for (tenant in distinctTenants) {
+            try {
+                // 1. Ambil token JWT khusus database tenant tersebut
+                val loginUrl = java.net.URL("$base/api/login")
+                val loginBody = org.json.JSONObject().apply {
+                    put("username", tenant.username)
+                    put("password", tenant.password ?: "")
+                }.toString()
+                val loginConn = (loginUrl.openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                loginConn.outputStream.use { it.write(loginBody.toByteArray(Charsets.UTF_8)) }
+                if (loginConn.responseCode == java.net.HttpURLConnection.HTTP_OK) {
+                    val loginResp = loginConn.inputStream.bufferedReader().use { it.readText() }
+                    val token = org.json.JSONObject(loginResp).optString("token", "")
+                    if (token.isNotBlank()) {
+                        // 2. Simpan global_master_announcements langsung ke app_settings database tenant tersebut
+                        val settingUrl = java.net.URL("$base/api/settings/global_master_announcements")
+                        val settingBody = org.json.JSONObject().apply {
+                            put("value", jsonStr)
+                        }.toString()
+                        val settingConn = (settingUrl.openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 5000
+                            readTimeout = 5000
+                            doOutput = true
+                            setRequestProperty("Authorization", "Bearer $token")
+                            setRequestProperty("Content-Type", "application/json")
+                            setRequestProperty("Accept", "application/json")
+                        }
+                        settingConn.outputStream.use { it.write(settingBody.toByteArray(Charsets.UTF_8)) }
+                        settingConn.responseCode // execute request
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     var globalAnnouncements: List<com.example.ui.data.remote.GlobalAnnouncement>
         get() {
             if (!::prefs.isInitialized) return emptyList()
             val jsonStr = prefs.getString(KEY_GLOBAL_ANNOUNCEMENTS, "[]") ?: "[]"
-            return try {
-                kotlinx.serialization.json.Json.decodeFromString(jsonStr)
-            } catch (e: Exception) {
-                emptyList()
-            }
+            return parseGlobalAnnouncementsJson(jsonStr)
         }
         set(value) {
-            val jsonStr = kotlinx.serialization.json.Json.encodeToString(value)
+            val jsonStr = encodeGlobalAnnouncementsJson(value)
             prefs.edit().putString(KEY_GLOBAL_ANNOUNCEMENTS, jsonStr).apply()
             globalAnnouncementsFlow.value = value
         }
 
+    var lastNotifiedGlobalBroadcastSig: String
+        get() = prefs.getString("last_notified_global_broadcast_sig", "") ?: ""
+        set(value) = prefs.edit().putString("last_notified_global_broadcast_sig", value).apply()
 
     var lastNotifiedInfo: String
         get() = prefs.getString("last_notified_info", "") ?: ""

@@ -343,12 +343,13 @@ fun NocInfoCard(
                         .border(1.dp, NocPrimary.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
+                    val totalCount = globalAnnouncements.size + tenantInfos.size
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = if (tenantInfos.isNotEmpty()) "${tenantInfos.size} Info" else "Detail",
+                            text = if (totalCount > 0) "$totalCount Info" else "Detail",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = NocPrimary
@@ -393,12 +394,12 @@ fun NocInfoCard(
                                 Text(
                                     text = "[PUSAT] ${broadcast.message}",
                                     fontSize = 11.sp,
-                                    color = androidx.compose.ui.graphics.Color(0xFFFBBF24), // Distinct Amber font color!
+                                    color = androidx.compose.ui.graphics.Color(0xFFFBBF24),
                                     lineHeight = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Dibuat oleh: Master Admin akbar2026 (${broadcast.priority})",
+                                    text = "${broadcast.title.ifBlank { "PENGUMUMAN PUSAT" }} (${broadcast.priority}) • Master Admin ${broadcast.author.ifBlank { "akbar2026" }}",
                                     fontSize = 9.sp,
                                     color = androidx.compose.ui.graphics.Color(0xFFFCD34D),
                                     modifier = Modifier.padding(top = 2.dp)
