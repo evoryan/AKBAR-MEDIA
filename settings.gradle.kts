@@ -26,3 +26,12 @@ dependencyResolutionManagement {
 rootProject.name = "Akbar Media"
 
 include(":app")
+
+// Include :composeApp automatically on macOS (Xcode / iOS GitHub Actions) or when -PenableKmp=true is specified
+val isMacOs = System.getProperty("os.name")?.lowercase()?.contains("mac") == true
+val enableKmp = providers.gradleProperty("enableKmp").orNull == "true" ||
+    System.getenv("ENABLE_KMP") == "true" || isMacOs
+if (enableKmp) {
+  include(":composeApp")
+}
+

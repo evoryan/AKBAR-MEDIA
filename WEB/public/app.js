@@ -127,7 +127,6 @@ function updateUserSessionUI() {
             <i data-lucide="user-check" class="w-3.5 h-3.5 text-emerald-400"></i>
             <span class="font-semibold text-white">${username}</span>
             <span class="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">${role}</span>
-            <span class="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30">${dbName}</span>
         `;
     }
 
@@ -135,7 +134,7 @@ function updateUserSessionUI() {
     if (sidebarName) sidebarName.innerText = username;
 
     const sidebarSub = document.getElementById('sidebar-profile-sub');
-    if (sidebarSub) sidebarSub.innerText = `${role} • ${dbName}`;
+    if (sidebarSub) sidebarSub.innerText = role;
 
     const sidebarInitials = document.getElementById('sidebar-profile-initials');
     if (sidebarInitials) {
@@ -520,8 +519,6 @@ function renderMultiAccountSection() {
                 </div>
                 <div class="flex flex-col gap-0.5 text-[11px] text-slate-400 font-mono bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
                     <div><span class="text-slate-500">User:</span> ${acc.username}</div>
-                    <div><span class="text-slate-500">Tenant / DB:</span> ${acc.dbName || acc.name || 'app_db'}</div>
-                    <div class="truncate"><span class="text-slate-500">VPS URL:</span> ${acc.vpsUrl || API_BASE_URL}</div>
                 </div>
                 <div class="flex items-center justify-end gap-2 pt-1 border-t border-slate-800/80">
                     ${!isActive ? `

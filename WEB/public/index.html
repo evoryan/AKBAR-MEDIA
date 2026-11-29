@@ -78,13 +78,7 @@
                     <!-- Dynamically populated on login -->
                 </div>
                 
-                <div class="hidden lg:flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-xs">
-                    <span class="text-slate-400">API VPS:</span>
-                    <input type="text" id="api-base-url" placeholder="http://ip_vps:4500" class="bg-transparent text-slate-200 w-44 border-none focus:ring-0 p-0 text-xs focus:outline-none" value="" onchange="saveApiUrl()">
-                    <button onclick="pingApi()" class="text-emerald-400 hover:text-emerald-300 transition" title="Ping API">
-                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-                    </button>
-                </div>
+                <input type="hidden" id="api-base-url" value="">
 
                 <div id="connection-badge" class="flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer" onclick="pingApi()" title="Klik untuk refresh koneksi">
                     <span class="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
@@ -1055,7 +1049,6 @@
                                     <div>
                                         <h3 class="text-base font-bold text-white flex items-center gap-2">
                                             Pengaturan Aplikasi & Perusahaan
-                                            <span class="text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-500/30">MySQL Database</span>
                                         </h3>
                                         <p class="text-xs text-slate-400">Data pengaturan ini tersinkronisasi otomatis antara aplikasi Android dan Web Portal.</p>
                                     </div>
@@ -1151,7 +1144,6 @@
                                     <div>
                                         <h3 class="text-base font-bold text-white flex items-center gap-2">
                                             MULTI AKUN (BERALIH AKUN SANTAI)
-                                            <span class="text-[10px] font-semibold bg-purple-500/15 text-purple-300 px-2 py-0.5 rounded-full border border-purple-500/30">Isolasi Data Database</span>
                                         </h3>
                                         <p class="text-xs text-slate-400">Simpan beberapa akun administrator dan beralih antar akun dengan cepat tanpa mencampur data tenant.</p>
                                     </div>
@@ -1877,7 +1869,7 @@
                                 <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
                                     Pengaturan Sistem & Profil Portal
                                 </h2>
-                                <p class="text-slate-400 text-sm">Sesuaikan profil perusahaan ISP, format invoice WhatsApp, keamanan akun, dan sinkronisasi database.</p>
+                                <p class="text-slate-400 text-sm">Sesuaikan profil perusahaan ISP, format invoice WhatsApp, dan keamanan akun.</p>
                             </div>
                         </div>
 
@@ -2028,42 +2020,9 @@
                                     </div>
 
                                     <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-sm transition flex items-center justify-center gap-2">
-                                        <i data-lucide="save" class="w-4 h-4"></i> Simpan Pengaturan WhatsApp ke MySQL
+                                        <i data-lucide="save" class="w-4 h-4"></i> Simpan Pengaturan WhatsApp
                                     </button>
                                 </form>
-                            </div>
-
-                            <!-- 4. Info Tenant & Database -->
-                            <div class="bg-[#151c2c] border border-slate-800 rounded-2xl p-6 flex flex-col gap-4">
-                                <h3 class="text-base font-bold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
-                                    <i data-lucide="database" class="w-5 h-5 text-purple-400"></i> Info Tenant & Database Sistem
-                                </h3>
-                                <div class="flex flex-col gap-2.5 text-xs">
-                                    <div class="flex items-center justify-between p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                                        <span class="text-slate-400">Database Aktif:</span>
-                                        <span class="font-bold text-emerald-400 font-mono" id="setting-db-name">app_db</span>
-                                    </div>
-                                    <div class="flex items-center justify-between p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                                        <span class="text-slate-400">Username Login:</span>
-                                        <span class="font-bold text-slate-200 font-mono" id="setting-username">admin</span>
-                                    </div>
-                                    <div class="flex items-center justify-between p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                                        <span class="text-slate-400">Role Hak Akses:</span>
-                                        <span class="font-bold text-blue-400 font-mono" id="setting-role">ADMIN</span>
-                                    </div>
-                                    <div class="flex items-center justify-between p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                                        <span class="text-slate-400">API Gateway Endpoint:</span>
-                                        <span class="font-bold text-slate-300 font-mono truncate max-w-[200px]" id="setting-api-url">-</span>
-                                    </div>
-                                </div>
-                                <div class="pt-2 flex flex-wrap gap-2">
-                                    <button onclick="fixDatabaseTables()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs py-2.5 px-3 rounded-xl font-semibold transition flex items-center justify-center gap-1.5">
-                                        <i data-lucide="wrench" class="w-3.5 h-3.5"></i> Perbaiki Tabel DB
-                                    </button>
-                                    <button onclick="syncMasterDatabase()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs py-2.5 px-3 rounded-xl font-semibold transition flex items-center justify-center gap-1.5">
-                                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Sync Master DB
-                                    </button>
-                                </div>
                             </div>
                         </div>
 
