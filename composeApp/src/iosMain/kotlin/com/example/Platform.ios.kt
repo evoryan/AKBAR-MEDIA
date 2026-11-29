@@ -77,7 +77,7 @@ actual object PlatformPushNotification {
             setSound(UNNotificationSound.defaultSound())
         }
         val trigger = UNTimeIntervalNotificationTrigger.triggerWithTimeInterval(1.0, repeats = false)
-        val requestId = "akbarmedia_${platform.Foundation.NSDate().timeIntervalSince1970}"
+        val requestId = "akbarmedia_${kotlin.random.Random.nextInt(100000, 999999)}"
         val request = UNNotificationRequest.requestWithIdentifier(
             identifier = requestId,
             content = content,
