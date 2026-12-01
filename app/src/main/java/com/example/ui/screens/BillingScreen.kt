@@ -60,8 +60,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private val dateToMillisCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+private val regDateToMillisCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+private val monthDateRangeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+private val DEFAULT_INDO_MONTHS = listOf(
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+)
+private val DEFAULT_ENG_MONTHS = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+)
+
 fun parseDateToMillis(dateStr: String?): Long? {
     if (dateStr.isNullOrBlank()) return null
+    val key = dateStr.trim()
+    val cached = dateToMillisCache[key]
+    if (cached != null) return if (cached == -1L) null else cached
+
     val formats = listOf(
         "yyyy-MM-dd HH:mm:ss",
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
@@ -78,14 +95,21 @@ fun parseDateToMillis(dateStr: String?): Long? {
         try {
             val sdf = java.text.SimpleDateFormat(fmt, java.util.Locale.getDefault())
             sdf.isLenient = true
-            val d = sdf.parse(dateStr.trim())
-            if (d != null) return d.time
+            val d = sdf.parse(key)
+            if (d != null) {
+                dateToMillisCache[key] = d.time
+                return d.time
+            }
         } catch (_: Exception) {}
     }
+    dateToMillisCache[key] = -1L
     return null
 }
 
 fun getMonthDateRange(monthIdx: Int, yearInt: Int): Pair<Long, Long> {
+    val cacheKey = "$yearInt-$monthIdx"
+    monthDateRangeCache[cacheKey]?.let { return it }
+
     val startCal = java.util.Calendar.getInstance().apply {
         set(java.util.Calendar.YEAR, yearInt)
         set(java.util.Calendar.MONTH, monthIdx)
@@ -105,14 +129,16 @@ fun getMonthDateRange(monthIdx: Int, yearInt: Int): Pair<Long, Long> {
         set(java.util.Calendar.SECOND, 59)
         set(java.util.Calendar.MILLISECOND, 999)
     }
-    return Pair(startCal.timeInMillis, endCal.timeInMillis)
+    val range = Pair(startCal.timeInMillis, endCal.timeInMillis)
+    monthDateRangeCache[cacheKey] = range
+    return range
 }
 
 fun isTagihanInMonthRecap(
     t: com.example.ui.data.local.TagihanEntity,
     month: String,
     year: String,
-    monthsList: List<String> = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    monthsList: List<String> = DEFAULT_INDO_MONTHS
 ): Boolean {
     val monthIdx = monthsList.indexOfFirst { it.equals(month, ignoreCase = true) }
     if (monthIdx < 0) return false
@@ -123,27 +149,31 @@ fun isTagihanInMonthRecap(
     val yearMatches = t.tahun == yearInt ||
             (t.tahun == 0 && (t.bulan.contains(yearStr) || (t.created_at != null && t.created_at.startsWith(yearStr))))
 
-    val monthNumberStr = String.format("%02d", monthIdx + 1)
+    val monthNumberStr = if (monthIdx + 1 < 10) "0${monthIdx + 1}" else "${monthIdx + 1}"
     val monthNumberSingle = (monthIdx + 1).toString()
-    val engMonths = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-    val engMonthName = if (monthIdx in engMonths.indices) engMonths[monthIdx] else ""
+    val engMonthName = if (monthIdx in DEFAULT_ENG_MONTHS.indices) DEFAULT_ENG_MONTHS[monthIdx] else ""
 
-    val monthMatches = t.bulan.equals(month, ignoreCase = true) ||
-            t.bulan.contains(month, ignoreCase = true) ||
-            (engMonthName.isNotEmpty() && t.bulan.contains(engMonthName, ignoreCase = true)) ||
-            (t.bulan.trim() == monthNumberStr || t.bulan.contains("-$monthNumberStr") || t.bulan.contains("/$monthNumberStr")) ||
-            (t.bulan.trim() == monthNumberSingle)
+    val tBulanTrim = t.bulan.trim()
+    val monthMatches = tBulanTrim.equals(month, ignoreCase = true) ||
+            tBulanTrim.contains(month, ignoreCase = true) ||
+            (engMonthName.isNotEmpty() && tBulanTrim.contains(engMonthName, ignoreCase = true)) ||
+            (tBulanTrim == monthNumberStr || tBulanTrim.contains("-$monthNumberStr") || tBulanTrim.contains("/$monthNumberStr")) ||
+            (tBulanTrim == monthNumberSingle)
 
     if (yearMatches && monthMatches) {
         return true
     }
 
     // 2. Fallback jika bulan atau tahun pada t kosong, cek dari tanggal created_at
-    if (t.bulan.isBlank() || t.tahun == 0) {
-        val (startMillis, endMillis) = getMonthDateRange(monthIdx, yearInt)
-        val createdMillis = parseDateToMillis(t.created_at)
-        if (createdMillis != null && createdMillis in startMillis..endMillis) {
-            return true
+    if (tBulanTrim.isEmpty() || t.tahun == 0) {
+        val createdAt = t.created_at
+        if (!createdAt.isNullOrBlank()) {
+            if (createdAt.startsWith("$yearStr-$monthNumberStr")) return true
+            val (startMillis, endMillis) = getMonthDateRange(monthIdx, yearInt)
+            val createdMillis = parseDateToMillis(createdAt)
+            if (createdMillis != null && createdMillis in startMillis..endMillis) {
+                return true
+            }
         }
     }
 
@@ -155,12 +185,18 @@ fun isCustomerPaidForMonth(
     month: String,
     year: String,
     tagihanList: List<com.example.ui.data.local.TagihanEntity>,
-    monthsList: List<String> = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    monthsList: List<String> = DEFAULT_INDO_MONTHS,
+    monthTagihanByCustomer: Map<Int, List<com.example.ui.data.local.TagihanEntity>>? = null,
+    hasAnyTagihanInMonthOverride: Boolean? = null
 ): Boolean {
     val custId = customer.id.toIntOrNull()
     if (custId != null) {
-        val tagihanForCustInMonth = tagihanList.filter { t ->
-            t.customer_id == custId && isTagihanInMonthRecap(t, month, year, monthsList)
+        val tagihanForCustInMonth = if (monthTagihanByCustomer != null) {
+            monthTagihanByCustomer[custId].orEmpty()
+        } else {
+            tagihanList.filter { t ->
+                t.customer_id == custId && isTagihanInMonthRecap(t, month, year, monthsList)
+            }
         }
         if (tagihanForCustInMonth.isNotEmpty()) {
             return tagihanForCustInMonth.any { t ->
@@ -169,18 +205,22 @@ fun isCustomerPaidForMonth(
         }
     }
 
-    // Hanya gunakan fallback jika sama sekali belum ada record tagihan di tagihanList untuk bulan ini
-    val hasAnyTagihanInMonth = tagihanList.any { isTagihanInMonthRecap(it, month, year, monthsList) }
-    if (!hasAnyTagihanInMonth) {
-        val currentCal = java.util.Calendar.getInstance()
-        val curMonthIdx = currentCal.get(java.util.Calendar.MONTH)
-        val curMonthName = monthsList.getOrElse(curMonthIdx) { "Januari" }
-        val curYear = currentCal.get(java.util.Calendar.YEAR).toString()
+    // Periksa apakah periode yang dipilih adalah bulan & tahun berjalan TERLEBIH DAHULU sesuai waktu RTC
+    // sehingga saat pindah ke bulan depan (misal November ke Desember) tidak memindai seluruh tagihanList berulang-ulang
+    val curMonthName = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+    val curYear = com.example.ui.util.RtcTimeManager.currentYearString()
 
-        val isCurrentPeriod = month.equals(curMonthName, ignoreCase = true) && year.trim() == curYear
-        if (isCurrentPeriod) {
-            return customer.status.contains("LUNAS", ignoreCase = true) || customer.status.contains("SUDAH", ignoreCase = true)
-        }
+    val isCurrentPeriod = month.equals(curMonthName, ignoreCase = true) && year.trim() == curYear
+    if (!isCurrentPeriod) {
+        return false
+    }
+
+    // Hanya gunakan fallback jika sama sekali belum ada record tagihan di tagihanList untuk bulan berjalan ini
+    val hasAnyTagihanInMonth = hasAnyTagihanInMonthOverride
+        ?: monthTagihanByCustomer?.isNotEmpty()
+        ?: tagihanList.any { isTagihanInMonthRecap(it, month, year, monthsList) }
+    if (!hasAnyTagihanInMonth) {
+        return customer.status.contains("LUNAS", ignoreCase = true) || customer.status.contains("SUDAH", ignoreCase = true)
     }
 
     return false
@@ -191,34 +231,50 @@ fun calculateTotalPaidBills(
     tagihanList: List<com.example.ui.data.local.TagihanEntity>,
     month: String,
     year: String,
-    monthsList: List<String> = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    monthsList: List<String> = DEFAULT_INDO_MONTHS,
+    monthTagihanByCustomer: Map<Int, List<com.example.ui.data.local.TagihanEntity>>? = null
 ): Long {
     val custMap = customers.associateBy { it.id.toIntOrNull() }
     val allowedCustIds = custMap.keys.filterNotNull().toSet()
 
-    // 1. Ambil seluruh record tagihan yang statusnya LUNAS pada bulan dan tahun terpilih
-    val paidTagihans = tagihanList.filter { t ->
-        (t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)) &&
-        isTagihanInMonthRecap(t, month, year, monthsList) &&
-        (allowedCustIds.isEmpty() || allowedCustIds.contains(t.customer_id))
-    }
+    val groupedByCust = monthTagihanByCustomer ?: tagihanList
+        .filter { isTagihanInMonthRecap(it, month, year, monthsList) }
+        .groupBy { it.customer_id }
+    val hasAnyInMonth = groupedByCust.isNotEmpty()
 
+    // 1. Ambil seluruh record tagihan yang statusnya LUNAS pada bulan dan tahun terpilih
     val accountedCustIds = mutableSetOf<Int>()
     var totalPaid = 0L
 
-    for (t in paidTagihans) {
-        val amt = t.amount.toLong()
-        val customerAmt = custMap[t.customer_id]?.getTotalBillAmount() ?: 0L
-        totalPaid += if (amt > 0L) amt else customerAmt
-        accountedCustIds.add(t.customer_id)
+    for ((cId, custTagihans) in groupedByCust) {
+        if (allowedCustIds.isNotEmpty() && !allowedCustIds.contains(cId)) continue
+        for (t in custTagihans) {
+            if (t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)) {
+                val amt = t.amount.toLong()
+                val customerAmt = custMap[t.customer_id]?.getTotalBillAmount() ?: 0L
+                totalPaid += if (amt > 0L) amt else customerAmt
+                accountedCustIds.add(t.customer_id)
+            }
+        }
     }
 
     // 2. Tambahkan pelanggan yang terdeteksi lunas untuk bulan ini jika belum tercatat di tagihanList
-    for (customer in customers) {
-        val custId = customer.id.toIntOrNull()
-        if (custId != null && !accountedCustIds.contains(custId)) {
-            if (isCustomerPaidForMonth(customer, month, year, tagihanList, monthsList)) {
-                totalPaid += customer.getTotalBillAmount()
+    if (!hasAnyInMonth) {
+        for (customer in customers) {
+            val custId = customer.id.toIntOrNull()
+            if (custId != null && !accountedCustIds.contains(custId)) {
+                if (isCustomerPaidForMonth(
+                        customer = customer,
+                        month = month,
+                        year = year,
+                        tagihanList = tagihanList,
+                        monthsList = monthsList,
+                        monthTagihanByCustomer = groupedByCust,
+                        hasAnyTagihanInMonthOverride = hasAnyInMonth
+                    )
+                ) {
+                    totalPaid += customer.getTotalBillAmount()
+                }
             }
         }
     }
@@ -226,9 +282,13 @@ fun calculateTotalPaidBills(
     return totalPaid
 }
 
-fun parseCustomerRegistrationDate(dateStr: String?): java.util.Calendar? {
+fun parseCustomerRegistrationDateMillis(dateStr: String?): Long? {
     if (dateStr.isNullOrBlank()) return null
-    val clean = dateStr.trim().substringBefore('T').trim()
+    val rawKey = dateStr.trim()
+    val cached = regDateToMillisCache[rawKey]
+    if (cached != null) return if (cached == -1L) null else cached
+
+    val clean = rawKey.substringBefore('T').trim()
     val formats = listOf(
         "dd/MM/yyyy",
         "d/M/yyyy",
@@ -242,20 +302,18 @@ fun parseCustomerRegistrationDate(dateStr: String?): java.util.Calendar? {
         "yyyy-MM",
         "yyyy/MM"
     )
+    val locales = listOf(java.util.Locale("id", "ID"), java.util.Locale.US)
     for (fmt in formats) {
-        for (loc in listOf(java.util.Locale("id", "ID"), java.util.Locale.US, java.util.Locale.getDefault())) {
+        for (loc in locales) {
             try {
                 val sdf = java.text.SimpleDateFormat(fmt, loc)
                 sdf.isLenient = false
                 val d = sdf.parse(clean)
                 if (d != null) {
-                    val cal = java.util.Calendar.getInstance()
-                    cal.time = d
-                    return cal
+                    regDateToMillisCache[rawKey] = d.time
+                    return d.time
                 }
-            } catch (e: Exception) {
-                // try next format
-            }
+            } catch (_: Exception) {}
         }
     }
     val fullFormats = listOf(
@@ -267,40 +325,33 @@ fun parseCustomerRegistrationDate(dateStr: String?): java.util.Calendar? {
     for (fmt in fullFormats) {
         try {
             val sdf = java.text.SimpleDateFormat(fmt, java.util.Locale.US)
-            val d = sdf.parse(dateStr.trim())
+            val d = sdf.parse(rawKey)
             if (d != null) {
-                val cal = java.util.Calendar.getInstance()
-                cal.time = d
-                return cal
+                regDateToMillisCache[rawKey] = d.time
+                return d.time
             }
-        } catch (e: Exception) {}
+        } catch (_: Exception) {}
     }
+    regDateToMillisCache[rawKey] = -1L
     return null
+}
+
+fun parseCustomerRegistrationDate(dateStr: String?): java.util.Calendar? {
+    val millis = parseCustomerRegistrationDateMillis(dateStr) ?: return null
+    return java.util.Calendar.getInstance().apply { timeInMillis = millis }
 }
 
 fun isRegisteredBeforeOrInMonth(
     customer: Customer,
     month: String,
     year: String,
-    monthsList: List<String> = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    monthsList: List<String> = DEFAULT_INDO_MONTHS
 ): Boolean {
+    val regMillis = parseCustomerRegistrationDateMillis(customer.registerDate) ?: return true
     val monthIdx = monthsList.indexOfFirst { it.equals(month, ignoreCase = true) }.takeIf { it >= 0 } ?: 0
     val yearInt = year.trim().toIntOrNull() ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-
-    // Tanggal akhir bulan (rekap hanya sampai akhir bulan yang dipilih)
-    val endOfMonthCal = java.util.Calendar.getInstance().apply {
-        set(java.util.Calendar.YEAR, yearInt)
-        set(java.util.Calendar.MONTH, monthIdx)
-        val maxDay = getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-        set(java.util.Calendar.DAY_OF_MONTH, maxDay)
-        set(java.util.Calendar.HOUR_OF_DAY, 23)
-        set(java.util.Calendar.MINUTE, 59)
-        set(java.util.Calendar.SECOND, 59)
-        set(java.util.Calendar.MILLISECOND, 999)
-    }
-
-    val regCal = parseCustomerRegistrationDate(customer.registerDate) ?: return true
-    return !regCal.after(endOfMonthCal)
+    val (_, endOfMonthMillis) = getMonthDateRange(monthIdx, yearInt)
+    return regMillis <= endOfMonthMillis
 }
 
 fun getCustomerUnpaidPastMonths(
@@ -415,26 +466,31 @@ fun BillingScreen(
     val errorRed = Color(0xFFFF003C)
     val successGreen = Color(0xFF00FF00)
 
-    val months = remember {
-        listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    }
-    val years = remember {
-        listOf("2024", "2025", "2026", "2027", "2028")
-    }
+    val months = com.example.ui.util.RtcTimeManager.INDO_MONTHS
+    var rtcCurrentMonth by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentIndoMonth()) }
+    var rtcCurrentYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentYearString()) }
+    val years = remember(rtcCurrentYear) { com.example.ui.util.RtcTimeManager.getSelectableYears() }
 
-    val currentCal = remember { java.util.Calendar.getInstance() }
-    val currentIndoMonth = remember {
-        val mIdx = currentCal.get(java.util.Calendar.MONTH)
-        months.getOrElse(mIdx) { "Januari" }
-    }
-    val currentIndoYear = remember {
-        currentCal.get(java.util.Calendar.YEAR).toString()
-    }
-
-    var selectedMonth by remember { mutableStateOf(currentIndoMonth) }
-    var selectedYear by remember { mutableStateOf(currentIndoYear) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonth) }
+    var selectedYear by remember { mutableStateOf(rtcCurrentYear) }
     var expandedMonth by remember { mutableStateOf(false) }
     var expandedYear by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearString()
+            if (latestMonth != rtcCurrentMonth || latestYear != rtcCurrentYear) {
+                if (selectedMonth == rtcCurrentMonth && selectedYear == rtcCurrentYear) {
+                    selectedMonth = latestMonth
+                    selectedYear = latestYear
+                }
+                rtcCurrentMonth = latestMonth
+                rtcCurrentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val db = remember { com.example.ui.data.local.AppDatabase.getDatabase(context) }
@@ -521,7 +577,9 @@ fun BillingScreen(
         fetchCustomers()
     }
 
-    val areas = listOf("Semua") + customers.map { it.area }.distinct().sorted()
+    val areas = remember(customers) {
+        listOf("Semua") + customers.map { it.area }.distinct().sorted()
+    }
     var selectedArea by remember { mutableStateOf("Semua") }
     
     var searchQuery by remember { mutableStateOf("") }
@@ -535,65 +593,78 @@ fun BillingScreen(
     
     val localFocusManager = LocalFocusManager.current
 
-    val filteredByArea = if (selectedArea == "Semua") customers else customers.filter { it.area == selectedArea }
-    val filteredBySearch = if (searchQuery.isBlank()) filteredByArea else filteredByArea.filter { it.name.contains(searchQuery, ignoreCase = true) || it.username.contains(searchQuery, ignoreCase = true) || it.phone.contains(searchQuery, ignoreCase = true) }
-    
-    val isDedicatedPkg = { c: Customer ->
-        c.packageName?.contains("dedicated", ignoreCase = true) == true || c.packageName?.contains("1:1") == true
-    }
-
-    val filteredByPackage = when (selectedPackageFilter) {
-        "Reguler" -> filteredBySearch.filter { !isDedicatedPkg(it) }
-        "Dedicated" -> filteredBySearch.filter { isDedicatedPkg(it) }
-        else -> filteredBySearch
-    }
-
-    val unpaidCustomers = filteredByPackage.filter { customer ->
-        val isPaid = isCustomerPaidForMonth(customer, selectedMonth, selectedYear, localTagihanList, months)
-        val hasObligation = isRegisteredBeforeOrInMonth(customer, selectedMonth, selectedYear, months)
-        !isPaid && hasObligation
-    }
-    val paidCustomers = filteredByPackage.filter { customer ->
-        isCustomerPaidForMonth(customer, selectedMonth, selectedYear, localTagihanList, months)
-    }
-    
-    val formatter = java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID"))
-    val unpaidSum = unpaidCustomers.sumOf { customer ->
-        val custId = customer.id.toIntOrNull()
-        val tagihanRecord = if (custId != null) {
-            localTagihanList.firstOrNull { t ->
-                t.customer_id == custId && isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)
-            }
-        } else null
-
-        val tagihanAmount = tagihanRecord?.amount?.toLong()
-        if (tagihanAmount != null && tagihanAmount > 0L) {
-            tagihanAmount
-        } else {
-            customer.getTotalBillAmount()
+    val filteredByPackage = remember(customers, selectedArea, searchQuery, selectedPackageFilter) {
+        val byArea = if (selectedArea == "Semua") customers else customers.filter { it.area == selectedArea }
+        val bySearch = if (searchQuery.isBlank()) byArea else byArea.filter {
+            it.name.contains(searchQuery, ignoreCase = true) ||
+            it.username.contains(searchQuery, ignoreCase = true) ||
+            it.phone.contains(searchQuery, ignoreCase = true)
+        }
+        when (selectedPackageFilter) {
+            "Reguler" -> bySearch.filter { !(it.packageName?.contains("dedicated", ignoreCase = true) == true || it.packageName?.contains("1:1") == true) }
+            "Dedicated" -> bySearch.filter { it.packageName?.contains("dedicated", ignoreCase = true) == true || it.packageName?.contains("1:1") == true }
+            else -> bySearch
         }
     }
-    val paidSum = calculateTotalPaidBills(paidCustomers, localTagihanList, selectedMonth, selectedYear, months)
-    val totalUnpaid = "Rp. ${formatter.format(unpaidSum)}"
-    val totalPaid = "Rp. ${formatter.format(paidSum)}"
 
-    val selectedCustomersList = unpaidCustomers.filter { selectedCustomerIdsForBulk.contains(it.id) }
-    val selectedBulkTotal = selectedCustomersList.sumOf { customer ->
-        val custId = customer.id.toIntOrNull()
-        val tagihanRecord = if (custId != null) {
-            localTagihanList.firstOrNull { t ->
-                t.customer_id == custId && isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)
+    // Pre-index tagihan for the selected month & year ONCE (O(M)) instead of scanning localTagihanList per customer (O(N*M))
+    val monthTagihanByCustomer = remember(localTagihanList, selectedMonth, selectedYear) {
+        localTagihanList
+            .filter { isTagihanInMonthRecap(it, selectedMonth, selectedYear, months) }
+            .groupBy { it.customer_id }
+    }
+    val hasAnyTagihanInSelectedMonth = monthTagihanByCustomer.isNotEmpty()
+
+    val (unpaidCustomers, paidCustomers) = remember(filteredByPackage, monthTagihanByCustomer, hasAnyTagihanInSelectedMonth, selectedMonth, selectedYear) {
+        val unpaid = ArrayList<Customer>(filteredByPackage.size)
+        val paid = ArrayList<Customer>(filteredByPackage.size)
+        for (customer in filteredByPackage) {
+            val isPaid = isCustomerPaidForMonth(
+                customer = customer,
+                month = selectedMonth,
+                year = selectedYear,
+                tagihanList = localTagihanList,
+                monthsList = months,
+                monthTagihanByCustomer = monthTagihanByCustomer,
+                hasAnyTagihanInMonthOverride = hasAnyTagihanInSelectedMonth
+            )
+            if (isPaid) {
+                paid.add(customer)
+            } else if (isRegisteredBeforeOrInMonth(customer, selectedMonth, selectedYear, months)) {
+                unpaid.add(customer)
             }
-        } else null
-
-        val tagihanAmount = tagihanRecord?.amount?.toLong()
-        if (tagihanAmount != null && tagihanAmount > 0L) {
-            tagihanAmount
-        } else {
-            customer.getTotalBillAmount()
+        }
+        Pair(unpaid, paid)
+    }
+    
+    val formatter = remember { java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID")) }
+    val unpaidSum = remember(unpaidCustomers, monthTagihanByCustomer) {
+        unpaidCustomers.sumOf { customer ->
+            val custId = customer.id.toIntOrNull()
+            val tagihanRecord = if (custId != null) monthTagihanByCustomer[custId]?.firstOrNull() else null
+            val tagihanAmount = tagihanRecord?.amount?.toLong()
+            if (tagihanAmount != null && tagihanAmount > 0L) tagihanAmount else customer.getTotalBillAmount()
         }
     }
-    val selectedBulkTotalFormatted = "Rp. ${formatter.format(selectedBulkTotal)}"
+    val paidSum = remember(paidCustomers, monthTagihanByCustomer, selectedMonth, selectedYear) {
+        calculateTotalPaidBills(paidCustomers, localTagihanList, selectedMonth, selectedYear, months, monthTagihanByCustomer)
+    }
+    val totalUnpaid = remember(unpaidSum) { "Rp. ${formatter.format(unpaidSum)}" }
+    val totalPaid = remember(paidSum) { "Rp. ${formatter.format(paidSum)}" }
+
+    val selectedCustomersList = remember(unpaidCustomers, selectedCustomerIdsForBulk) {
+        if (selectedCustomerIdsForBulk.isEmpty()) emptyList()
+        else unpaidCustomers.filter { selectedCustomerIdsForBulk.contains(it.id) }
+    }
+    val selectedBulkTotal = remember(selectedCustomersList, monthTagihanByCustomer) {
+        selectedCustomersList.sumOf { customer ->
+            val custId = customer.id.toIntOrNull()
+            val tagihanRecord = if (custId != null) monthTagihanByCustomer[custId]?.firstOrNull() else null
+            val tagihanAmount = tagihanRecord?.amount?.toLong()
+            if (tagihanAmount != null && tagihanAmount > 0L) tagihanAmount else customer.getTotalBillAmount()
+        }
+    }
+    val selectedBulkTotalFormatted = remember(selectedBulkTotal) { "Rp. ${formatter.format(selectedBulkTotal)}" }
 
     if (showCancelDialog && customerToCancel != null) {
         AlertDialog(
@@ -1466,12 +1537,10 @@ fun BillingScreen(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(unpaidCustomers) { customer ->
+                        items(unpaidCustomers, key = { it.id }) { customer ->
                             val custId = customer.id.toIntOrNull()
                             val tagihanRecord = if (custId != null) {
-                                localTagihanList.firstOrNull { t ->
-                                    t.customer_id == custId && isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)
-                                }
+                                monthTagihanByCustomer[custId]?.firstOrNull()
                             } else null
                             val isCustomerIsolir = customer.status.contains("ISOL", ignoreCase = true) ||
                                                    customer.status.contains("NONAKTIF", ignoreCase = true) ||
@@ -1567,13 +1636,11 @@ fun BillingScreen(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(paidCustomers) { customer ->
+                        items(paidCustomers, key = { it.id }) { customer ->
                             val custId = customer.id.toIntOrNull()
                             val tagihanRecord = if (custId != null) {
-                                localTagihanList.firstOrNull { t ->
-                                    t.customer_id == custId &&
-                                    (t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)) &&
-                                    isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)
+                                monthTagihanByCustomer[custId]?.firstOrNull { t ->
+                                    t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
                                 }
                             } else null
                             BillingCustomerItem(

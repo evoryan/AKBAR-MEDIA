@@ -63,8 +63,11 @@ fun AddCustomerScreen(
     var connectionType by remember { mutableStateOf("PPPOE") } // "PPPOE" or "STATIC"
     var staticIp by remember { mutableStateOf("") }
     
-    var registerDate by remember { mutableStateOf("") }
-    var billingDate by remember { mutableStateOf("") }
+    val defaultRtcDateStr = remember {
+        SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(com.example.ui.util.RtcTimeManager.nowDate())
+    }
+    var registerDate by remember { mutableStateOf(defaultRtcDateStr) }
+    var billingDate by remember { mutableStateOf(defaultRtcDateStr) }
     var isolateDate by remember { mutableStateOf("") }
     
     var selectedArea by remember { mutableStateOf<Area?>(null) }
@@ -169,8 +172,8 @@ fun AddCustomerScreen(
     var showRegisterDatePicker by remember { mutableStateOf(false) }
     var showBillingDatePicker by remember { mutableStateOf(false) }
     
-    val registerDatePickerState = rememberDatePickerState()
-    val billingDatePickerState = rememberDatePickerState()
+    val registerDatePickerState = rememberDatePickerState(initialSelectedDateMillis = com.example.ui.util.RtcTimeManager.nowMillis())
+    val billingDatePickerState = rememberDatePickerState(initialSelectedDateMillis = com.example.ui.util.RtcTimeManager.nowMillis())
 
     var radiusEnabled by remember { mutableStateOf(false) }
 

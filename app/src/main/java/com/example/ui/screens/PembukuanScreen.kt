@@ -55,19 +55,31 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
     val successGreen = Color(0xFF00C853)
     val errorRed = Color(0xFFFF5252)
     val primaryCyan = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF00FFFF) else androidx.compose.ui.graphics.Color(0xFF0265DC)
-    val currentMonth = remember {
-        java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MMMM", java.util.Locale.forLanguageTag("id-ID")))
-    }
-    val currentYear = remember {
-        java.time.LocalDate.now().year.toString()
-    }
-    val monthsList = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    val yearsList = listOf(currentYear, (currentYear.toInt() - 1).toString())
+    var rtcCurrentMonth by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentIndoMonth()) }
+    var rtcCurrentYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentYearString()) }
+    val monthsList = com.example.ui.util.RtcTimeManager.INDO_MONTHS
+    val yearsList = remember(rtcCurrentYear) { com.example.ui.util.RtcTimeManager.getSelectableYears() }
 
-    var selectedMonth by remember { mutableStateOf(currentMonth) }
-    var selectedYear by remember { mutableStateOf(currentYear) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonth) }
+    var selectedYear by remember { mutableStateOf(rtcCurrentYear) }
     var monthDropdownExpanded by remember { mutableStateOf(false) }
     var yearDropdownExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearString()
+            if (latestMonth != rtcCurrentMonth || latestYear != rtcCurrentYear) {
+                if (selectedMonth == rtcCurrentMonth && selectedYear == rtcCurrentYear) {
+                    selectedMonth = latestMonth
+                    selectedYear = latestYear
+                }
+                rtcCurrentMonth = latestMonth
+                rtcCurrentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
 
     val currentUser by UserSession.currentUser.collectAsState()
     var pemasukan by remember { mutableStateOf(0.0) }
@@ -83,7 +95,7 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
     var selectedType by remember { mutableStateOf("") }
     var inputAmount by remember { mutableStateOf("") }
     var inputDescription by remember { mutableStateOf("") }
-    var selectedCalendar by remember { mutableStateOf(Calendar.getInstance()) }
+    var selectedCalendar by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.nowCalendar()) }
     var isSaving by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -307,10 +319,10 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
                                 modifier = Modifier.weight(1f).clickable {
                                     selectedCategory = "Pemasukkan Lain2"
                                     selectedType = "pemasukan"
-                                            inputAmount = ""
-                                            inputDescription = ""
-                                            selectedCalendar = Calendar.getInstance()
-                                            showAddDialog = true
+                                    inputAmount = ""
+                                    inputDescription = ""
+                                    selectedCalendar = com.example.ui.util.RtcTimeManager.nowCalendar()
+                                    showAddDialog = true
                                 }
                             )
                             Box(modifier = Modifier.weight(1f))
@@ -368,7 +380,7 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
                                             val detail = pengeluaranDetails.find { it.category == cat1 }
                                             inputAmount = ""
                                             inputDescription = ""
-                                            selectedCalendar = Calendar.getInstance()
+                                            selectedCalendar = com.example.ui.util.RtcTimeManager.nowCalendar()
                                             showAddDialog = true
                                         }
                                     }
@@ -388,6 +400,7 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
                                                 val detail = pengeluaranDetails.find { it.category == cat2 }
                                                 inputAmount = ""
                                                 inputDescription = ""
+                                                selectedCalendar = com.example.ui.util.RtcTimeManager.nowCalendar()
                                                 showAddDialog = true
                                             }
                                         }

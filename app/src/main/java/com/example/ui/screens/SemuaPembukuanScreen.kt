@@ -176,20 +176,28 @@ fun SemuaPembukuanScreen(initialType: String = "Pilih Tipe Pembukuan", onBack: (
     val errorRed = Color(0xFFF44336)
     val headerBg = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1F0216) else Color(0xFFFFEBF5)
 
-    val currentMonthYear = remember {
-        LocalDate.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.forLanguageTag("id-ID")))
-    }
-    val currentYear = remember { LocalDate.now().year }
+    var rtcCurrentMonthYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentMonthYearString()) }
+    var currentYear by remember { mutableIntStateOf(com.example.ui.util.RtcTimeManager.currentYearInt()) }
     
-    var selectedMonth by remember { mutableStateOf(currentMonthYear) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonthYear) }
     var monthDropdownExpanded by remember { mutableStateOf(false) }
-    val months = remember {
-        val monthNames = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-        val list = mutableListOf("Semua Waktu")
-        for (m in monthNames) {
-            list.add("$m $currentYear")
+    val months = remember(currentYear) {
+        com.example.ui.util.RtcTimeManager.INDO_MONTHS.map { "$it $currentYear" }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonthYear = com.example.ui.util.RtcTimeManager.currentMonthYearString()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearInt()
+            if (latestMonthYear != rtcCurrentMonthYear || latestYear != currentYear) {
+                if (selectedMonth == rtcCurrentMonthYear) {
+                    selectedMonth = latestMonthYear
+                }
+                rtcCurrentMonthYear = latestMonthYear
+                currentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
         }
-        list
     }
 
     // Tab Index: 0 -> Pemasukan, 1 -> Pengeluaran, 2 -> Semua
@@ -232,7 +240,10 @@ fun SemuaPembukuanScreen(initialType: String = "Pilih Tipe Pembukuan", onBack: (
         coroutineScope.launch {
             try {
                 isBackgroundLoading = true
-                pembukuanList = ApiClient.apiService.getAllPembukuan(month = if (selectedMonth == "Semua Waktu") null else selectedMonth)
+                val parts = selectedMonth.trim().split(" ")
+                val mParam = parts.getOrNull(0) ?: selectedMonth
+                val yParam = parts.getOrNull(1) ?: currentYear.toString()
+                pembukuanList = ApiClient.apiService.getAllPembukuan(month = mParam, year = yParam)
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {
@@ -246,9 +257,8 @@ fun SemuaPembukuanScreen(initialType: String = "Pilih Tipe Pembukuan", onBack: (
     }
 
     fun isItemInMonth(item: PembukuanItem, filter: String): Boolean {
-        if (filter == "Semua Waktu") return true
         val createdAt = item.created_at ?: return false
-        val parts = filter.split(" ")
+        val parts = filter.trim().split(" ")
         if (parts.size < 2) return true
         val mName = parts[0]
         val yStr = parts[1]
@@ -256,7 +266,14 @@ fun SemuaPembukuanScreen(initialType: String = "Pilih Tipe Pembukuan", onBack: (
         val mIdx = monthNames.indexOf(mName.lowercase())
         if (mIdx < 0) return true
         val mNum = String.format("%02d", mIdx + 1)
-        return createdAt.startsWith("$yStr-$mNum")
+        if (createdAt.startsWith("$yStr-$mNum")) return true
+        return try {
+            val instant = java.time.Instant.parse(createdAt)
+            val localDate = instant.atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            localDate.year.toString() == yStr && localDate.monthValue == (mIdx + 1)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     val monthFilteredList = remember(pembukuanList, selectedMonth) {
@@ -345,7 +362,7 @@ fun SemuaPembukuanScreen(initialType: String = "Pilih Tipe Pembukuan", onBack: (
                             selectedImageUri = null
                             keterangan = ""
                             jumlah = ""
-                            selectedCalendar = Calendar.getInstance()
+                            selectedCalendar = com.example.ui.util.RtcTimeManager.nowCalendar()
                             tipePembukuan = when (selectedTab) {
                                 0 -> "Pemasukan"
                                 1 -> "Pengeluaran"

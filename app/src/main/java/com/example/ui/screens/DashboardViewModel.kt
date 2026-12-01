@@ -53,22 +53,22 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 // Total akumulasi tagihan pelanggan (seluruh tagihan pelanggan akhir)
                 val totalAkumulasiTagihan = filteredPelanggan.sumOf { it.getTotalBillAmount().toDouble() }
 
-                // Nilai pemasukan dari pembayaran pelanggan yang sudah membayar
-                val paidTagihanList = tagihanList.filter { 
-                    it.status.contains("LUNAS", ignoreCase = true) || it.status.contains("SUDAH", ignoreCase = true) 
+                // Nilai pemasukan dari pembayaran pelanggan yang sudah membayar pada bulan berjalan (mulai dari 0 setiap awal bulan sesuai waktu RTC)
+                val curMonthName = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+                val curMonthPadded = com.example.ui.util.RtcTimeManager.currentMonthNumberPadded()
+                val curYearInt = com.example.ui.util.RtcTimeManager.currentYearInt()
+                val curYearMonthPrefix = "$curYearInt-$curMonthPadded"
+
+                val paidTagihanList = tagihanList.filter { t ->
+                    val isPaidStatus = t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
+                    val matchesCurrentMonth = (t.bulan.equals(curMonthName, ignoreCase = true) && (t.tahun == 0 || t.tahun == curYearInt)) ||
+                        (t.created_at?.startsWith(curYearMonthPrefix) == true)
+                    isPaidStatus && matchesCurrentMonth
                 }
                 var sumPemasukanPaid = 0.0
-                if (paidTagihanList.isNotEmpty()) {
-                    paidTagihanList.forEach { t ->
-                        val amt = if (t.amount > 0.0) t.amount else (customerBillMap[t.customer_id] ?: 0.0)
-                        sumPemasukanPaid += amt
-                    }
-                } else {
-                    filteredPelanggan.forEach { p ->
-                        if (p.status.contains("LUNAS", ignoreCase = true) || p.status.contains("SUDAH", ignoreCase = true)) {
-                            sumPemasukanPaid += (customerBillMap[p.id] ?: 0.0)
-                        }
-                    }
+                paidTagihanList.forEach { t ->
+                    val amt = if (t.amount > 0.0) t.amount else (customerBillMap[t.customer_id] ?: 0.0)
+                    sumPemasukanPaid += amt
                 }
 
                 val summaryResponse = DashboardSummaryResponse(

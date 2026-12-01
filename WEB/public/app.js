@@ -1117,21 +1117,22 @@ function setupDashboardChart() {
 
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
     
-    // Dynamic monthly cashflow directly from database pembukuan
+    // Dynamic monthly cashflow directly from database pembukuan (current year)
     let incomeMonthly = new Array(12).fill(0);
     let expenseMonthly = new Array(12).fill(0);
+    const activeChartYear = new Date().getFullYear();
 
     if (Array.isArray(financeList) && financeList.length > 0) {
         financeList.forEach(f => {
             const txDate = f.created_at || f.date;
             if (!txDate) return;
             const d = new Date(txDate);
-            if (!isNaN(d.getTime())) {
+            if (!isNaN(d.getTime()) && d.getFullYear() === activeChartYear) {
                 const mIdx = d.getMonth();
                 const amt = Math.abs(Number(f.amount) || 0);
-                if (f.type === 'pemasukan' || (f.type !== 'pengeluaran' && Number(f.amount) > 0)) {
+                if (f.type === 'pemasukan' || (f.type !== 'pengeluaran' && f.type !== 'setor' && Number(f.amount) > 0)) {
                     incomeMonthly[mIdx] += amt;
-                } else {
+                } else if (f.type === 'pengeluaran') {
                     expenseMonthly[mIdx] += amt;
                 }
             }
@@ -3535,31 +3536,57 @@ function filterSemuaPembukuan(filterType) {
     renderKeuanganTable();
 }
 
+let financePeriodInitialized = false;
+
+function isRecordInSelectedMonthYear(recordDateStr, targetMonthName, targetYearStr) {
+    if (!recordDateStr) return true;
+    const d = new Date(String(recordDateStr).replace(' ', 'T'));
+    if (isNaN(d.getTime())) return true;
+    const mIdx = INDO_MONTHS.findIndex(m => m.toLowerCase() === String(targetMonthName || '').toLowerCase());
+    const yNum = parseInt(targetYearStr, 10) || new Date().getFullYear();
+    if (d.getFullYear() !== yNum) return false;
+    if (mIdx >= 0 && d.getMonth() !== mIdx) return false;
+    return true;
+}
+
 async function loadKeuanganData() {
     const monthEl = document.getElementById('fin-filter-month');
     const yearEl = document.getElementById('fin-filter-year');
-    const selectedMonth = monthEl ? monthEl.value : 'Semua Waktu';
-    const selectedYear = yearEl ? yearEl.value : '2026';
+    const now = new Date();
+    const currentIndoMonth = INDO_MONTHS[now.getMonth()] || 'Januari';
+    const currentYearStr = String(now.getFullYear());
+
+    if (!financePeriodInitialized) {
+        if (monthEl) monthEl.value = currentIndoMonth;
+        if (yearEl) yearEl.value = currentYearStr;
+        financePeriodInitialized = true;
+    } else if (monthEl && (!monthEl.value || monthEl.value === 'Semua Waktu' || monthEl.value === 'Semua Bulan')) {
+        monthEl.value = currentIndoMonth;
+    }
+
+    const selectedMonth = (monthEl && monthEl.value) ? monthEl.value : currentIndoMonth;
+    const selectedYear = (yearEl && yearEl.value) ? yearEl.value : currentYearStr;
 
     const params = new URLSearchParams();
-    if (selectedMonth && selectedMonth !== 'Semua Waktu') params.append('month', selectedMonth);
-    if (selectedYear) params.append('year', selectedYear);
+    params.append('month', selectedMonth);
+    params.append('year', selectedYear);
 
     try {
-        // Fetch all pembukuan records
+        // Fetch all pembukuan records for selected month & year (starts from 0 each new month)
         const res = await fetch(`${API_BASE_URL}/api/pembukuan/all?${params.toString()}`);
         if (res.ok) {
             const data = await res.json();
-            financeList = Array.isArray(data) ? data : (data.rows || []);
+            const rawList = Array.isArray(data) ? data : (data.rows || []);
+            financeList = rawList.filter(f => isRecordInSelectedMonthYear(f.created_at || f.date, selectedMonth, selectedYear));
         }
 
-        // Fetch uang di admin
+        // Fetch uang di admin for selected month & year
         const resUang = await fetch(`${API_BASE_URL}/api/uang-di-admin?${params.toString()}`);
         if (resUang.ok) {
             uangAdminList = await resUang.json();
         }
 
-        // Fetch pembayaran tagihan history
+        // Fetch pembayaran tagihan history for selected month & year
         const resPem = await fetch(`${API_BASE_URL}/api/pembayaran?${params.toString()}`);
         if (resPem.ok) {
             pembayaranHistoryList = await resPem.json();

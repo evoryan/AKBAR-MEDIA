@@ -36,21 +36,28 @@ fun RangkumanScreen(onBack: () -> Unit) {
     val neonRed = Color(0xFFFF003C)
     val neonYellow = Color(0xFFFFC107)
 
-    val currentMonthYear = remember {
-        java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.forLanguageTag("id-ID")))
-    }
-    val currentYear = remember { java.time.LocalDate.now().year }
-    val months = remember {
-        val monthNames = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-        val list = mutableListOf<String>()
-        for (m in monthNames) {
-            list.add("$m $currentYear")
-        }
-        list.add("Semua Waktu")
-        list
+    var rtcCurrentMonthYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentMonthYearString()) }
+    var currentYear by remember { mutableIntStateOf(com.example.ui.util.RtcTimeManager.currentYearInt()) }
+    val months = remember(currentYear) {
+        com.example.ui.util.RtcTimeManager.INDO_MONTHS.map { "$it $currentYear" }
     }
 
-    var selectedMonth by remember { mutableStateOf(currentMonthYear) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonthYear) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonthYear = com.example.ui.util.RtcTimeManager.currentMonthYearString()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearInt()
+            if (latestMonthYear != rtcCurrentMonthYear || latestYear != currentYear) {
+                if (selectedMonth == rtcCurrentMonthYear) {
+                    selectedMonth = latestMonthYear
+                }
+                rtcCurrentMonthYear = latestMonthYear
+                currentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     var isBackgroundLoading by remember { mutableStateOf(true) }
     var pembukuanData by remember { mutableStateOf<com.example.ui.data.remote.PembukuanResponse?>(null) }
     var totalUangBelumDiSetor by remember { mutableStateOf(0.0) }
@@ -61,9 +68,11 @@ fun RangkumanScreen(onBack: () -> Unit) {
         coroutineScope.launch {
             try {
                 isBackgroundLoading = true
-                val queryMonth = if (m == "Semua Waktu") null else m
-                pembukuanData = com.example.ui.data.remote.ApiClient.apiService.getPembukuan(month = queryMonth)
-                val uangAdmin = try { com.example.ui.data.remote.ApiClient.apiService.getUangDiAdmin() } catch(e: Exception) { emptyList() }
+                val parts = m.trim().split(" ")
+                val mName = parts.getOrNull(0) ?: m
+                val yStr = parts.getOrNull(1) ?: currentYear.toString()
+                pembukuanData = com.example.ui.data.remote.ApiClient.apiService.getPembukuan(month = mName, year = yStr)
+                val uangAdmin = try { com.example.ui.data.remote.ApiClient.apiService.getUangDiAdmin(month = mName, year = yStr) } catch(e: Exception) { emptyList() }
                 
                 var sumSisa = 0.0
                 var sumSetor = 0.0

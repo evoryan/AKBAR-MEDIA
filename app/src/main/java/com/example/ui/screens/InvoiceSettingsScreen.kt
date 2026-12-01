@@ -874,9 +874,7 @@ fun InvoiceSettingsScreen(onBack: () -> Unit) {
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val currentMonthName = remember {
-                        SimpleDateFormat("MMMM yyyy", Locale("id", "ID")).format(Date())
-                    }
+                    val currentMonthName = com.example.ui.util.RtcTimeManager.currentMonthYearString()
 
                     // Generate preview bitmap
                     val isDedicatedPreview = previewPackageType == "Dedicated"

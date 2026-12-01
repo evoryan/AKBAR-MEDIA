@@ -225,33 +225,24 @@ fun PaymentScreen(
     val localTagihanList by db.tagihanDao().getAllTagihan().collectAsState(initial = emptyList())
     val localPelangganList by db.pelangganDao().getAllPelanggan().collectAsState(initial = emptyList())
 
-    val monthsList = remember {
-        listOf(
-            "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-            "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-        )
-    }
+    val monthsList = com.example.ui.util.RtcTimeManager.INDO_MONTHS
 
-    val currentCal = remember { java.util.Calendar.getInstance() }
-    val currentYear = remember { currentCal.get(java.util.Calendar.YEAR) }
-    val currentMonthIdx = remember { currentCal.get(java.util.Calendar.MONTH) }
-    val currentMonthName = remember { monthsList.getOrElse(currentMonthIdx) { "Januari" } }
-    val currentYearStr = remember { currentYear.toString() }
+    val currentYear = com.example.ui.util.RtcTimeManager.currentYearInt()
+    val currentMonthIdx = com.example.ui.util.RtcTimeManager.currentMonthIndex()
+    val currentMonthName = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+    val currentYearStr = com.example.ui.util.RtcTimeManager.currentYearString()
 
     var customer by remember { mutableStateOf<Customer?>(null) }
     var isBackgroundLoading by remember { mutableStateOf(true) }
     
-    val currentMonth = remember {
-        val cal = java.util.Calendar.getInstance()
-        val sdf = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale("id", "ID"))
-        sdf.format(cal.time)
-    }
+    val currentMonth = com.example.ui.util.RtcTimeManager.currentMonthYearString()
     
     fun getMonthNameWithOffset(offset: Int): String {
-        val cal = java.util.Calendar.getInstance()
+        val cal = com.example.ui.util.RtcTimeManager.nowCalendar()
         cal.add(java.util.Calendar.MONTH, offset)
-        val sdf = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale("id", "ID"))
-        return sdf.format(cal.time)
+        val mName = monthsList.getOrElse(cal.get(java.util.Calendar.MONTH)) { "Januari" }
+        val yNum = cal.get(java.util.Calendar.YEAR)
+        return "$mName $yNum"
     }
 
     val monthsToPay = remember { mutableStateListOf<String>() }

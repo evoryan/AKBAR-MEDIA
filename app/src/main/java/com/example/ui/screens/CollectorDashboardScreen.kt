@@ -94,28 +94,31 @@ fun CollectorDashboardScreen(
     val localPelangganList by db.pelangganDao().getAllPelanggan().collectAsState(initial = emptyList())
     val localTagihanList by db.tagihanDao().getAllTagihan().collectAsState(initial = emptyList())
 
-    // Month & Year state
-    val months = remember {
-        listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    }
-    val years = remember { listOf("2024", "2025", "2026", "2027", "2028") }
-    val currentCal = remember { Calendar.getInstance() }
-    val currentIndoMonth = remember {
-        val mIdx = currentCal.get(Calendar.MONTH)
-        months.getOrElse(mIdx) { "Januari" }
-    }
-    val currentIndoYear = remember { currentCal.get(Calendar.YEAR).toString() }
+    // Month & Year state mengikuti waktu RTC
+    val months = com.example.ui.util.RtcTimeManager.INDO_MONTHS
+    var rtcCurrentMonth by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentIndoMonth()) }
+    var rtcCurrentYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentYearString()) }
+    val years = remember(rtcCurrentYear) { com.example.ui.util.RtcTimeManager.getSelectableYears() }
 
-    var selectedMonth by remember { mutableStateOf(currentIndoMonth) }
-    var selectedYear by remember { mutableStateOf(currentIndoYear) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonth) }
+    var selectedYear by remember { mutableStateOf(rtcCurrentYear) }
     var showMonthDialog by remember { mutableStateOf(false) }
 
-    // Realtime DateTime update
-    var currentTimeString by remember { mutableStateOf("") }
+    // Realtime DateTime update (RTC)
+    var currentTimeString by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.formatCompactRealtimeClock()) }
     LaunchedEffect(Unit) {
-        val sdf = SimpleDateFormat("HH:mm:ss - dd MMM yyyy", Locale("id", "ID"))
         while (true) {
-            currentTimeString = sdf.format(Date())
+            currentTimeString = com.example.ui.util.RtcTimeManager.formatCompactRealtimeClock()
+            val latestMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearString()
+            if (latestMonth != rtcCurrentMonth || latestYear != rtcCurrentYear) {
+                if (selectedMonth == rtcCurrentMonth && selectedYear == rtcCurrentYear) {
+                    selectedMonth = latestMonth
+                    selectedYear = latestYear
+                }
+                rtcCurrentMonth = latestMonth
+                rtcCurrentYear = latestYear
+            }
             delay(1000)
         }
     }
@@ -178,9 +181,9 @@ fun CollectorDashboardScreen(
                 db.tagihanDao().deleteAll()
                 db.tagihanDao().insertAll(tagihanMapped)
 
-                // Fetch payments by Admin
+                // Fetch payments by Admin for the active selected month & year (resets to 0 each new month)
                 isLoadingPayments = true
-                val payments = ApiClient.apiService.getPembayaranHistory()
+                val payments = ApiClient.apiService.getPembayaranHistory(month = selectedMonth, year = selectedYear)
                 val currName = currentUser?.name.orEmpty()
                 val currUser = currentUser?.username.orEmpty()
                 myPaymentsList = payments.filter {
@@ -197,7 +200,7 @@ fun CollectorDashboardScreen(
         }
     }
 
-    LaunchedEffect(currentUser) {
+    LaunchedEffect(currentUser, selectedMonth, selectedYear) {
         syncAllData()
     }
 
@@ -247,18 +250,35 @@ fun CollectorDashboardScreen(
         }
     }
 
-    val unpaidCustomers = remember(customers, localTagihanList, selectedMonth, selectedYear) {
-        customers.filter { customer ->
-            val isPaid = isCustomerPaidForMonth(customer, selectedMonth, selectedYear, localTagihanList, months)
-            val hasObligation = isRegisteredBeforeOrInMonth(customer, selectedMonth, selectedYear, months)
-            !isPaid && hasObligation
-        }
+    val monthTagihanByCustomer = remember(localTagihanList, selectedMonth, selectedYear) {
+        localTagihanList
+            .filter { t -> isTagihanInMonthRecap(t, selectedMonth, selectedYear, months) }
+            .groupBy { it.customer_id }
+    }
+    val hasAnyTagihanInMonth = remember(monthTagihanByCustomer) {
+        monthTagihanByCustomer.isNotEmpty()
     }
 
-    val paidCustomers = remember(customers, localTagihanList, selectedMonth, selectedYear) {
-        customers.filter { customer ->
-            isCustomerPaidForMonth(customer, selectedMonth, selectedYear, localTagihanList, months)
+    val (unpaidCustomers, paidCustomers) = remember(customers, localTagihanList, monthTagihanByCustomer, hasAnyTagihanInMonth, selectedMonth, selectedYear) {
+        val unpaid = mutableListOf<Customer>()
+        val paid = mutableListOf<Customer>()
+        for (customer in customers) {
+            val isPaid = isCustomerPaidForMonth(
+                customer = customer,
+                month = selectedMonth,
+                year = selectedYear,
+                tagihanList = localTagihanList,
+                monthsList = months,
+                monthTagihanByCustomer = monthTagihanByCustomer,
+                hasAnyTagihanInMonthOverride = hasAnyTagihanInMonth
+            )
+            if (isPaid) {
+                paid.add(customer)
+            } else if (isRegisteredBeforeOrInMonth(customer, selectedMonth, selectedYear, months)) {
+                unpaid.add(customer)
+            }
         }
+        Pair(unpaid, paid)
     }
 
     val isolirCustomers = remember(customers) {
@@ -269,14 +289,10 @@ fun CollectorDashboardScreen(
 
     val formatter = remember { NumberFormat.getNumberInstance(Locale("id", "ID")) }
 
-    val unpaidSum = remember(unpaidCustomers, localTagihanList, selectedMonth, selectedYear) {
+    val unpaidSum = remember(unpaidCustomers, monthTagihanByCustomer) {
         unpaidCustomers.sumOf { customer ->
             val custId = customer.id.toIntOrNull()
-            val tagihanRecord = if (custId != null) {
-                localTagihanList.firstOrNull { t ->
-                    t.customer_id == custId && isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)
-                }
-            } else null
+            val tagihanRecord = if (custId != null) monthTagihanByCustomer[custId]?.firstOrNull() else null
             val tagihanAmount = tagihanRecord?.amount?.toLong()
             if (tagihanAmount != null && tagihanAmount > 0L) tagihanAmount else customer.getTotalBillAmount()
         }

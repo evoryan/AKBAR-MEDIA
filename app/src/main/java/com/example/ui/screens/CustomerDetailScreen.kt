@@ -1316,7 +1316,7 @@ fun CustomerDetailScreen(
                                 onClick = {
                                     activeInvoicePreview = CustomerInvoicePreview(
                                         title = if (isCustomerPaid) "Faktur Tagihan (Lunas)" else "Faktur Tagihan (Belum Bayar)",
-                                        months = "Bulan Berjalan",
+                                        months = com.example.ui.util.RtcTimeManager.currentMonthYearString(),
                                         amount = customer?.getFormattedTotalBill() ?: customer?.price ?: "Rp. 0",
                                         status = currentBillStatus
                                     )

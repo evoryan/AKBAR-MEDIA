@@ -1707,38 +1707,39 @@ app.get('/api/tagihan', async (req, res) => {
 
 app.get('/api/dashboard/summary', async (req, res) => {
     try {
-        const [customers] = await req.pool.query('SELECT COUNT(*) as total FROM customers');
-        const [paidCustomers] = await req.pool.query('SELECT COUNT(*) as paid FROM customers WHERE status LIKE "%LUNAS%" OR status LIKE "%SUDAH%"');
-        const [unpaidCustomers] = await req.pool.query('SELECT COUNT(*) as unpaid FROM customers WHERE status NOT LIKE "%LUNAS%" AND status NOT LIKE "%SUDAH%"');
+        const [customers] = await req.pool.query('SELECT COUNT(*) as total FROM customers WHERE status != "TERHAPUS"');
+        const [paidCustomers] = await req.pool.query('SELECT COUNT(*) as paid FROM customers WHERE status != "TERHAPUS" AND (status LIKE "%LUNAS%" OR status LIKE "%SUDAH%")');
+        const [unpaidCustomers] = await req.pool.query('SELECT COUNT(*) as unpaid FROM customers WHERE status != "TERHAPUS" AND status NOT LIKE "%LUNAS%" AND status NOT LIKE "%SUDAH%"');
         
+        const filter = parseMonthYearFilter(req.query.month, req.query.year);
+        const tMonth = filter.targetMonth;
+        const tYear = filter.targetYear;
+
         let totalPemasukan = 0;
         let totalPengeluaran = 0;
+        let totalSetor = 0;
         try {
-            const [pemasukanRows] = await req.pool.query('SELECT SUM(amount) as total FROM pemasukan');
-            totalPemasukan = pemasukanRows[0]?.total || 0;
-        } catch (e) {
-            // fallback if table doesn't exist yet
-            const [pembukuan] = await req.pool.query('SELECT type, SUM(amount) as total FROM pembukuan GROUP BY type');
+            const [pembukuan] = await req.pool.query(
+                'SELECT type, SUM(amount) as total FROM pembukuan WHERE MONTH(created_at) = ? AND YEAR(created_at) = ? GROUP BY type',
+                [tMonth, tYear]
+            );
             pembukuan.forEach(row => {
-                if (row.type === 'pemasukan') totalPemasukan += Number(row.total);
+                const t = String(row.type || '').toLowerCase();
+                if (t === 'pemasukan') totalPemasukan += Number(row.total) || 0;
+                else if (t === 'pengeluaran') totalPengeluaran += Number(row.total) || 0;
+                else if (t === 'setor') totalSetor += Number(row.total) || 0;
             });
-        }
-        
-        try {
-            const [pengeluaranRows] = await req.pool.query('SELECT SUM(amount) as total FROM pengeluaran');
-            totalPengeluaran = pengeluaranRows[0]?.total || 0;
         } catch (e) {
-            const [pembukuan] = await req.pool.query('SELECT type, SUM(amount) as total FROM pembukuan GROUP BY type');
-            pembukuan.forEach(row => {
-                if (row.type === 'pengeluaran') totalPengeluaran += Number(row.total);
-            });
+            console.error("Error computing monthly dashboard pembukuan:", e.message);
         }
         
         const monthlyRevenue = totalPemasukan - totalPengeluaran;
+        const uangDiAdmin = Math.max(0, totalPemasukan - totalSetor - totalPengeluaran);
 
         res.json({
             totalCustomers: customers[0].total,
             monthlyRevenue: monthlyRevenue,
+            uangDiAdmin: uangDiAdmin,
             activePPPoE: customers[0].total, // simplified
             activeHotspot: 0,
             paidCustomers: paidCustomers[0].paid,
@@ -2233,60 +2234,35 @@ app.delete('/api/gangguan/:id', async (req, res) => {
 
 app.get('/api/uang-di-admin', async (req, res) => {
     try {
-        const { month, year, all } = req.query;
-        let pemasukanQuery, setoranQuery, pengeluaranQuery;
-        let pemasukanParams = [], setoranParams = [], pengeluaranParams = [];
+        const { month, year } = req.query;
+        const filter = parseMonthYearFilter(month, year);
+        const tMonth = filter.targetMonth;
+        const tYear = filter.targetYear;
 
-        if (all === 'true' || month === 'Semua Waktu' || month === 'all' || month === 'ALL') {
-            pemasukanQuery = `
-                SELECT p.admin_name as adminName, SUM(p.amount) as totalAmount, 
-                (SELECT COUNT(*) FROM pembukuan p2 WHERE p2.admin_name = p.admin_name AND p2.type = 'pemasukan') as jmlPlggn
-                FROM pembukuan p
-                WHERE p.type = 'pemasukan' AND p.admin_name IS NOT NULL
-                GROUP BY p.admin_name
-            `;
-            setoranQuery = `
-                SELECT admin_name as adminName, SUM(amount) as totalAmount
-                FROM pembukuan 
-                WHERE type = 'setor' AND admin_name IS NOT NULL
-                GROUP BY admin_name
-            `;
-            pengeluaranQuery = `
-                SELECT admin_name as adminName, SUM(amount) as totalAmount
-                FROM pembukuan 
-                WHERE type = 'pengeluaran' AND admin_name IS NOT NULL
-                GROUP BY admin_name
-            `;
-        } else {
-            const filter = parseMonthYearFilter(month, year);
-            const tMonth = filter.targetMonth;
-            const tYear = filter.targetYear;
+        const pemasukanQuery = `
+            SELECT p.admin_name as adminName, SUM(p.amount) as totalAmount, 
+            (SELECT COUNT(*) FROM pembukuan p2 WHERE p2.admin_name = p.admin_name AND p2.type = 'pemasukan' AND MONTH(p2.created_at) = ? AND YEAR(p2.created_at) = ?) as jmlPlggn
+            FROM pembukuan p
+            WHERE p.type = 'pemasukan' AND p.admin_name IS NOT NULL AND MONTH(p.created_at) = ? AND YEAR(p.created_at) = ?
+            GROUP BY p.admin_name
+        `;
+        const pemasukanParams = [tMonth, tYear, tMonth, tYear];
 
-            pemasukanQuery = `
-                SELECT p.admin_name as adminName, SUM(p.amount) as totalAmount, 
-                (SELECT COUNT(*) FROM pembukuan p2 WHERE p2.admin_name = p.admin_name AND p2.type = 'pemasukan' AND MONTH(p2.created_at) = ? AND YEAR(p2.created_at) = ?) as jmlPlggn
-                FROM pembukuan p
-                WHERE p.type = 'pemasukan' AND p.admin_name IS NOT NULL AND MONTH(p.created_at) = ? AND YEAR(p.created_at) = ?
-                GROUP BY p.admin_name
-            `;
-            pemasukanParams = [tMonth, tYear, tMonth, tYear];
+        const setoranQuery = `
+            SELECT admin_name as adminName, SUM(amount) as totalAmount
+            FROM pembukuan 
+            WHERE type = 'setor' AND admin_name IS NOT NULL AND MONTH(created_at) = ? AND YEAR(created_at) = ?
+            GROUP BY admin_name
+        `;
+        const setoranParams = [tMonth, tYear];
 
-            setoranQuery = `
-                SELECT admin_name as adminName, SUM(amount) as totalAmount
-                FROM pembukuan 
-                WHERE type = 'setor' AND admin_name IS NOT NULL AND MONTH(created_at) = ? AND YEAR(created_at) = ?
-                GROUP BY admin_name
-            `;
-            setoranParams = [tMonth, tYear];
-
-            pengeluaranQuery = `
-                SELECT admin_name as adminName, SUM(amount) as totalAmount
-                FROM pembukuan 
-                WHERE type = 'pengeluaran' AND admin_name IS NOT NULL AND MONTH(created_at) = ? AND YEAR(created_at) = ?
-                GROUP BY admin_name
-            `;
-            pengeluaranParams = [tMonth, tYear];
-        }
+        const pengeluaranQuery = `
+            SELECT admin_name as adminName, SUM(amount) as totalAmount
+            FROM pembukuan 
+            WHERE type = 'pengeluaran' AND admin_name IS NOT NULL AND MONTH(created_at) = ? AND YEAR(created_at) = ?
+            GROUP BY admin_name
+        `;
+        const pengeluaranParams = [tMonth, tYear];
 
         const [pemasukan] = await req.pool.query(pemasukanQuery, pemasukanParams);
         const [setoran] = await req.pool.query(setoranQuery, setoranParams);
@@ -2322,22 +2298,20 @@ app.get('/api/uang-di-admin', async (req, res) => {
     }
 });
 function parseMonthYearFilter(month, year) {
-    if (!month && !year) {
-        const now = new Date();
-        return {
-            targetMonth: now.getMonth() + 1,
-            targetYear: now.getFullYear(),
-            isAll: false
-        };
-    }
-    if (month === 'Semua Waktu' || month === 'all' || month === 'ALL') {
-        return { isAll: true };
-    }
     const now = new Date();
-    let targetYear = year ? parseInt(year, 10) : now.getFullYear();
-    let targetMonth = null;
+    let targetYear = year ? parseInt(year, 10) : NaN;
+    if (isNaN(targetYear) && month) {
+        const yearMatch = String(month).match(/\b(20\d{2})\b/);
+        if (yearMatch) {
+            targetYear = parseInt(yearMatch[1], 10);
+        }
+    }
+    if (isNaN(targetYear)) {
+        targetYear = now.getFullYear();
+    }
 
-    if (month) {
+    let targetMonth = null;
+    if (month && month !== 'Semua Waktu' && month !== 'Semua Bulan' && month !== 'all' && month !== 'ALL') {
         const monthNames = [
             'januari', 'februari', 'maret', 'april', 'mei', 'juni',
             'juli', 'agustus', 'september', 'oktober', 'november', 'desember'
@@ -2355,38 +2329,31 @@ function parseMonthYearFilter(month, year) {
             if (eIdx >= 0) {
                 targetMonth = eIdx + 1;
             } else {
-                const num = parseInt(clean, 10);
+                const withoutYear = clean.replace(/\b20\d{2}\b/g, '').trim();
+                const num = parseInt(withoutYear || clean, 10);
                 if (!isNaN(num) && num >= 1 && num <= 12) {
                     targetMonth = num;
                 }
             }
         }
-    } else {
+    }
+    if (targetMonth === null) {
         targetMonth = now.getMonth() + 1;
     }
 
     return {
         targetMonth,
-        targetYear: isNaN(targetYear) ? now.getFullYear() : targetYear,
+        targetYear,
         isAll: false
     };
 }
 
 app.get('/api/pembukuan', async (req, res) => {
     try {
-        const { month, year, all } = req.query;
-        let query = 'SELECT type, category, SUM(amount) as total FROM pembukuan';
-        const params = [];
-
-        if (all !== 'true' && month !== 'Semua Waktu' && month !== 'all') {
-            const filter = parseMonthYearFilter(month, year);
-            if (!filter.isAll && filter.targetMonth !== null) {
-                query += ' WHERE MONTH(created_at) = ? AND YEAR(created_at) = ?';
-                params.push(filter.targetMonth, filter.targetYear);
-            }
-        }
-
-        query += ' GROUP BY type, category';
+        const { month, year } = req.query;
+        const filter = parseMonthYearFilter(month, year);
+        const query = 'SELECT type, category, SUM(amount) as total FROM pembukuan WHERE MONTH(created_at) = ? AND YEAR(created_at) = ? GROUP BY type, category';
+        const params = [filter.targetMonth, filter.targetYear];
         const [rows] = await req.pool.query(query, params);
         let summary = {
             pemasukan: 0,
@@ -2416,7 +2383,7 @@ app.get('/api/pembukuan', async (req, res) => {
 app.get('/api/pembayaran', async (req, res) => {
     try {
         await req.pool.query('ALTER TABLE tagihan_bulanan ADD COLUMN IF NOT EXISTS admin_name VARCHAR(100)').catch(e=>{});
-        const { month, year, all } = req.query;
+        const { month, year } = req.query;
         let query = `
             SELECT 
                 t.id, t.bulan, t.tahun, t.amount, t.admin_name, t.created_at,
@@ -2428,17 +2395,15 @@ app.get('/api/pembayaran', async (req, res) => {
         `;
         const params = [];
 
-        if (all !== 'true' && month && month !== 'Semua Bulan' && month !== 'Semua Waktu' && month !== 'all' && month !== 'ALL') {
-            const filter = parseMonthYearFilter(month, year);
-            if (!filter.isAll && filter.targetMonth !== null) {
-                const monthNames = [
-                    'januari', 'februari', 'maret', 'april', 'mei', 'juni',
-                    'juli', 'agustus', 'september', 'oktober', 'november', 'desember'
-                ];
-                const mName = monthNames[filter.targetMonth - 1];
-                query += ` AND (LOWER(t.bulan) = ? OR (MONTH(t.created_at) = ? AND YEAR(t.created_at) = ?))`;
-                params.push(mName, filter.targetMonth, filter.targetYear);
-            }
+        const filter = parseMonthYearFilter(month, year);
+        if (filter.targetMonth !== null) {
+            const monthNames = [
+                'januari', 'februari', 'maret', 'april', 'mei', 'juni',
+                'juli', 'agustus', 'september', 'oktober', 'november', 'desember'
+            ];
+            const mName = monthNames[filter.targetMonth - 1];
+            query += ` AND ((LOWER(t.bulan) = ? AND (t.tahun = ? OR t.tahun IS NULL OR t.tahun = 0)) OR (MONTH(t.created_at) = ? AND YEAR(t.created_at) = ?))`;
+            params.push(mName, filter.targetYear, filter.targetMonth, filter.targetYear);
         }
 
         query += ` ORDER BY t.created_at DESC`;
@@ -2652,19 +2617,10 @@ app.post('/api/settings/upload-logo', handleUploadMiddleware(invoiceMemoryUpload
 app.get('/api/pembukuan/all', async (req, res) => {
     try {
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN image_url TEXT").catch(e => {});
-        const { month, year, all } = req.query;
-        let query = 'SELECT * FROM pembukuan';
-        const params = [];
-
-        if (all !== 'true' && month !== 'Semua Waktu' && month !== 'all' && month !== 'ALL') {
-            const filter = parseMonthYearFilter(month, year);
-            if (!filter.isAll && filter.targetMonth !== null) {
-                query += ' WHERE MONTH(created_at) = ? AND YEAR(created_at) = ?';
-                params.push(filter.targetMonth, filter.targetYear);
-            }
-        }
-
-        query += ' ORDER BY id DESC';
+        const { month, year } = req.query;
+        const filter = parseMonthYearFilter(month, year);
+        const query = 'SELECT * FROM pembukuan WHERE MONTH(created_at) = ? AND YEAR(created_at) = ? ORDER BY id DESC';
+        const params = [filter.targetMonth, filter.targetYear];
         const [rows] = await req.pool.query(query, params);
         res.json(rows.map(r => ({
             ...r,
@@ -2690,12 +2646,23 @@ app.put('/api/pembukuan/:id', async (req, res) => {
     try {
         await req.pool.query("ALTER TABLE pembukuan MODIFY COLUMN type VARCHAR(50)").catch(e => {});
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN image_url TEXT").catch(e => {});
-        const { type, category, amount, description, image_url, invoice_url } = req.body;
+        const { type, category, amount, description, image_url, invoice_url, created_at } = req.body;
         const imgUrl = image_url || invoice_url || '';
-        if (imgUrl) {
+        const cleanDate = (created_at && String(created_at).trim().length >= 10) ? String(created_at).trim() : null;
+        if (imgUrl && cleanDate) {
+            await req.pool.query(
+                'UPDATE pembukuan SET type = ?, category = ?, amount = ?, description = ?, image_url = ?, created_at = ? WHERE id = ?',
+                [type, category || 'Lain-lain', amount, description, imgUrl, cleanDate, req.params.id]
+            );
+        } else if (imgUrl) {
             await req.pool.query(
                 'UPDATE pembukuan SET type = ?, category = ?, amount = ?, description = ?, image_url = ? WHERE id = ?',
                 [type, category || 'Lain-lain', amount, description, imgUrl, req.params.id]
+            );
+        } else if (cleanDate) {
+            await req.pool.query(
+                'UPDATE pembukuan SET type = ?, category = ?, amount = ?, description = ?, created_at = ? WHERE id = ?',
+                [type, category || 'Lain-lain', amount, description, cleanDate, req.params.id]
             );
         } else {
             await req.pool.query(
@@ -2758,15 +2725,23 @@ app.post('/api/pembukuan', async (req, res) => {
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN admin_name VARCHAR(100)").catch(e => {});
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN category VARCHAR(100)").catch(e => {});
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN image_url TEXT").catch(e => {});
-        const { type, amount, description, category, image_url, invoice_url } = req.body;
+        const { type, amount, description, category, image_url, invoice_url, created_at } = req.body;
         const imgUrl = image_url || invoice_url || '';
         const adminName = req.body.admin_name || req.body.admin || (req.user ? req.user.username : 'Admin');
         const cat = category || 'Lain-lain';
+        const cleanDate = (created_at && String(created_at).trim().length >= 10) ? String(created_at).trim() : null;
         try {
-            await req.pool.query(
-                'INSERT INTO pembukuan (type, amount, description, category, admin_name, image_url) VALUES (?, ?, ?, ?, ?, ?)',
-                [type, amount || 0, description || '', cat, adminName, imgUrl]
-            );
+            if (cleanDate) {
+                await req.pool.query(
+                    'INSERT INTO pembukuan (type, amount, description, category, admin_name, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [type, amount || 0, description || '', cat, adminName, imgUrl, cleanDate]
+                );
+            } else {
+                await req.pool.query(
+                    'INSERT INTO pembukuan (type, amount, description, category, admin_name, image_url) VALUES (?, ?, ?, ?, ?, ?)',
+                    [type, amount || 0, description || '', cat, adminName, imgUrl]
+                );
+            }
         } catch (e) {
             try {
                 await req.pool.query(
@@ -2804,7 +2779,14 @@ app.post('/api/pembukuan', async (req, res) => {
 
 app.get('/api/pemasukan', async (req, res) => {
     try {
-        const [rows] = await req.pool.query('SELECT category, amount, description, updated_at FROM pemasukan');
+        const filter = parseMonthYearFilter(req.query.month, req.query.year);
+        const [rows] = await req.pool.query(
+            `SELECT COALESCE(category, 'Lain-lain') as category, SUM(amount) as amount, MAX(description) as description, MAX(created_at) as updated_at
+             FROM pembukuan
+             WHERE type = 'pemasukan' AND MONTH(created_at) = ? AND YEAR(created_at) = ?
+             GROUP BY category`,
+            [filter.targetMonth, filter.targetYear]
+        );
         res.json(rows);
     } catch (error) {
         console.error(error);
@@ -2828,7 +2810,14 @@ app.post('/api/pemasukan', async (req, res) => {
 
 app.get('/api/pengeluaran', async (req, res) => {
     try {
-        const [rows] = await req.pool.query('SELECT category, amount, description, updated_at FROM pengeluaran');
+        const filter = parseMonthYearFilter(req.query.month, req.query.year);
+        const [rows] = await req.pool.query(
+            `SELECT COALESCE(category, 'Lain-lain') as category, SUM(amount) as amount, MAX(description) as description, MAX(created_at) as updated_at
+             FROM pembukuan
+             WHERE type = 'pengeluaran' AND MONTH(created_at) = ? AND YEAR(created_at) = ?
+             GROUP BY category`,
+            [filter.targetMonth, filter.targetYear]
+        );
         res.json(rows);
     } catch (error) {
         console.error(error);
@@ -6546,6 +6535,11 @@ cron.schedule('1 0 * * *', async () => {
             const tenantId = user.id;
             const pool = getTenantPool(dbName);
             try {
+                // Reset legacy summary tables at the beginning of each month (tanggal 1) so bookkeeping always starts from 0
+                if (today.getDate() === 1) {
+                    await pool.query('UPDATE pemasukan SET amount = 0').catch(() => {});
+                    await pool.query('UPDATE pengeluaran SET amount = 0').catch(() => {});
+                }
                 // Ensure table exists
                 await pool.query(`CREATE TABLE IF NOT EXISTS tagihan_bulanan (
                     id INT AUTO_INCREMENT PRIMARY KEY,

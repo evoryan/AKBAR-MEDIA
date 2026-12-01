@@ -85,12 +85,8 @@ fun PembayaranByAdminScreen(
         currentUser?.username.orEmpty()
     }
 
-    val currentMonthName = remember {
-        val cal = java.util.Calendar.getInstance()
-        val sdf = java.text.SimpleDateFormat("MMMM", java.util.Locale("id", "ID"))
-        sdf.format(cal.time)
-    }
-    val currentYear = remember { java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) }
+    var rtcCurrentMonthName by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentIndoMonth()) }
+    var currentYear by remember { mutableIntStateOf(com.example.ui.util.RtcTimeManager.currentYearInt()) }
 
     var realData by remember { mutableStateOf<List<PembayaranData>>(emptyList()) }
     var registeredAdmins by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -100,11 +96,28 @@ fun PembayaranByAdminScreen(
     var isLoading by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    fun loadData() {
+    var selectedBulan by remember { mutableStateOf(rtcCurrentMonthName) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearInt()
+            if (latestMonth != rtcCurrentMonthName || latestYear != currentYear) {
+                if (selectedBulan == rtcCurrentMonthName) {
+                    selectedBulan = latestMonth
+                }
+                rtcCurrentMonthName = latestMonth
+                currentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+
+    fun loadData(targetMonth: String = selectedBulan) {
         coroutineScope.launch {
             try {
                 isLoading = true
-                val payments = ApiClient.apiService.getPembayaranHistory()
+                val payments = ApiClient.apiService.getPembayaranHistory(month = targetMonth, year = currentYear.toString())
                 
                 // Fetch registered admins and areas
                 val admins = try { ApiClient.apiService.getAdmins() } catch (e: Exception) { emptyList() }
@@ -133,7 +146,7 @@ fun PembayaranByAdminScreen(
                         initialBg = rColor,
                         phone = item.phone ?: "-",
                         payDate = item.created_at?.take(10) ?: "",
-                        payMonth = item.bulan ?: "Unknown",
+                        payMonth = item.bulan?.takeIf { it.isNotBlank() } ?: targetMonth,
                         payYear = itemYear,
                         amountVal = item.amount ?: 0.0,
                         amountFormatted = "Rp. ${String.format("%,d", (item.amount ?: 0.0).toLong()).replace(",", ".")}",
@@ -150,8 +163,8 @@ fun PembayaranByAdminScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        loadData()
+    LaunchedEffect(selectedBulan) {
+        loadData(selectedBulan)
     }
 
     // Resolving areas based on rights of the Collector / Admin
@@ -190,7 +203,7 @@ fun PembayaranByAdminScreen(
 
     val filterOptionsBulan = remember {
         listOf(
-            "Semua Bulan", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+            "Januari", "Februari", "Maret", "April", "Mei", "Juni",
             "Juli", "Agustus", "September", "Oktober", "November", "Desember"
         )
     }
@@ -214,7 +227,6 @@ fun PembayaranByAdminScreen(
     var selectedAdmin by remember(isCollector, relatedAdminName) {
         mutableStateOf(if (isCollector && relatedAdminName.isNotBlank()) relatedAdminName else "Semua Admin")
     }
-    var selectedBulan by remember { mutableStateOf(currentMonthName) }
     var selectedArea by remember(isCollector) { mutableStateOf("Semua Area") }
 
     LaunchedEffect(filterOptionsAdmin) {

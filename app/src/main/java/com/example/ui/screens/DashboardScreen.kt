@@ -57,11 +57,10 @@ fun DashboardScreen(
     
     val mContext = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val currentLocalDate = java.time.LocalDate.now()
-    val monthNames = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    val currentMonthName = monthNames.getOrElse(currentLocalDate.monthValue - 1) { "Agustus" }
-    var selectedMonth by remember { mutableStateOf(currentMonthName) }
-    var selectedYear by remember { mutableStateOf(currentLocalDate.year.toString()) }
+    var rtcCurrentMonth by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentIndoMonth()) }
+    var rtcCurrentYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentYearString()) }
+    var selectedMonth by remember { mutableStateOf(rtcCurrentMonth) }
+    var selectedYear by remember { mutableStateOf(rtcCurrentYear) }
     var expandedMonth by remember { mutableStateOf(false) }
     var expandedYear by remember { mutableStateOf(false) }
     
@@ -73,11 +72,20 @@ fun DashboardScreen(
         listGangguan.any { it.id > com.example.ui.data.SettingsManager.lastSeenGangguanId }
     }
     
-    var currentDateTime by remember { mutableStateOf("") }
+    var currentDateTime by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.formatFullRealtimeClock()) }
     LaunchedEffect(Unit) {
-        val sdf = java.text.SimpleDateFormat("EEEE, dd MMMM yyyy HH:mm:ss", java.util.Locale("id", "ID"))
         while (true) {
-            currentDateTime = sdf.format(java.util.Date())
+            currentDateTime = com.example.ui.util.RtcTimeManager.formatFullRealtimeClock()
+            val latestMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearString()
+            if (latestMonth != rtcCurrentMonth || latestYear != rtcCurrentYear) {
+                if (selectedMonth == rtcCurrentMonth && selectedYear == rtcCurrentYear) {
+                    selectedMonth = latestMonth
+                    selectedYear = latestYear
+                }
+                rtcCurrentMonth = latestMonth
+                rtcCurrentYear = latestYear
+            }
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -121,8 +129,8 @@ fun DashboardScreen(
         viewModel.fetchDashboardSummary()
     }
 
-    val months = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    val years = listOf("2023", "2024", "2025", "2026", "2027")
+    val months = com.example.ui.util.RtcTimeManager.INDO_MONTHS
+    val years = remember(rtcCurrentYear) { com.example.ui.util.RtcTimeManager.getSelectableYears() }
 
     val bgMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF0A0A0A) else androidx.compose.ui.graphics.Color(0xFFF1F5F9)
     val headerBg = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF1F0216) else androidx.compose.ui.graphics.Color(0xFFE2E8F0)
@@ -401,16 +409,18 @@ fun DashboardScreen(
                         when (val state = uiState) {
                             is DashboardState.Loading -> Text("Rp ...", fontWeight = FontWeight.Bold, fontSize = 32.sp, color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A))
                             is DashboardState.Success -> {
-                                val formatter = java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID"))
-                                val customers = state.pelangganList.map { it.toCustomer() }
-                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
-                                val amount = if (page == 0) {
-                                    // Total Tagihan Sudah Dibayar (sinkron dengan card Total Tagihan Sudah Dibayar di BillingScreen)
+                                val formatter = remember { java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID")) }
+                                val customers = remember(state.pelangganList) {
+                                    state.pelangganList.map { it.toCustomer() }
+                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+                                }
+                                val paidBillsAmount = remember(customers, state.tagihanList, selectedMonth, selectedYear) {
                                     calculateTotalPaidBills(customers, state.tagihanList, selectedMonth, selectedYear)
-                                } else {
-                                    // Total Akumulasi Tagihan Seluruh Pelanggan
+                                }
+                                val totalAccumulatedAmount = remember(customers) {
                                     customers.sumOf { it.getTotalBillAmount() }
                                 }
+                                val amount = if (page == 0) paidBillsAmount else totalAccumulatedAmount
                                 Text("Rp. ${formatter.format(amount)}", fontWeight = FontWeight.Bold, fontSize = 32.sp, color = primaryBg)
                             }
                             is DashboardState.Error -> Text("-", fontWeight = FontWeight.Bold, fontSize = 32.sp, color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A))
@@ -475,13 +485,23 @@ fun DashboardScreen(
                         when (val state = uiState) {
                             is DashboardState.Loading -> Text("...", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = textErrorPrimary)
                             is DashboardState.Success -> {
-                                val filteredCustomers = state.pelangganList.map { it.toCustomer() }
-                                    .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
-                                val paidCount = filteredCustomers.count { customer ->
-                                    isCustomerPaidForMonth(customer, selectedMonth, selectedYear, state.tagihanList)
-                                }
-                                val unpaidCount = filteredCustomers.count { customer ->
-                                    !isCustomerPaidForMonth(customer, selectedMonth, selectedYear, state.tagihanList)
+                                val unpaidCount = remember(state.pelangganList, state.tagihanList, selectedMonth, selectedYear) {
+                                    val filteredCustomers = state.pelangganList.map { it.toCustomer() }
+                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+                                    val monthTagihanByCustomer = state.tagihanList
+                                        .filter { t -> isTagihanInMonthRecap(t, selectedMonth, selectedYear) }
+                                        .groupBy { it.customer_id }
+                                    val hasAnyTagihanInMonth = monthTagihanByCustomer.isNotEmpty()
+                                    filteredCustomers.count { customer ->
+                                        !isCustomerPaidForMonth(
+                                            customer = customer,
+                                            month = selectedMonth,
+                                            year = selectedYear,
+                                            tagihanList = state.tagihanList,
+                                            monthTagihanByCustomer = monthTagihanByCustomer,
+                                            hasAnyTagihanInMonthOverride = hasAnyTagihanInMonth
+                                        )
+                                    }
                                 }
                                 Text("$unpaidCount", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = textErrorPrimary)
                             }

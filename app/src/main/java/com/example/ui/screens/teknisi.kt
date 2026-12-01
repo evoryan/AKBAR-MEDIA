@@ -130,12 +130,11 @@ fun NocDashboardScreen(
         }
     }
 
-    // Realtime DateTime update
-    var currentTimeString by remember { mutableStateOf("") }
+    // Realtime DateTime update (mengikuti waktu RTC)
+    var currentTimeString by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.formatCompactRealtimeClock()) }
     LaunchedEffect(Unit) {
-        val sdf = SimpleDateFormat("HH:mm:ss - dd MMM yyyy", Locale.getDefault())
         while (true) {
-            currentTimeString = sdf.format(Date())
+            currentTimeString = com.example.ui.util.RtcTimeManager.formatCompactRealtimeClock()
             kotlinx.coroutines.delay(1000)
         }
     }

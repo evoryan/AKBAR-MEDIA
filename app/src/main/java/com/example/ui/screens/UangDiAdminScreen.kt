@@ -56,22 +56,29 @@ fun UangDiAdminScreen(onBack: () -> Unit) {
     val warningYellow = Color(0xFFFFC107)
     val primaryCyan = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF00FFFF) else androidx.compose.ui.graphics.Color(0xFF0066FF)
 
-    val currentMonthYear = remember {
-        LocalDate.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.forLanguageTag("id-ID")))
-    }
-    val currentYear = remember { LocalDate.now().year }
-    val monthOptions = remember {
-        val monthNames = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-        val list = mutableListOf<String>()
-        for (m in monthNames) {
-            list.add("$m $currentYear")
-        }
-        list.add("Semua Waktu")
-        list
+    var rtcCurrentMonthYear by remember { mutableStateOf(com.example.ui.util.RtcTimeManager.currentMonthYearString()) }
+    var currentYear by remember { mutableIntStateOf(com.example.ui.util.RtcTimeManager.currentYearInt()) }
+    val monthOptions = remember(currentYear) {
+        com.example.ui.util.RtcTimeManager.INDO_MONTHS.map { "$it $currentYear" }
     }
 
-    var selectedMonthYear by remember { mutableStateOf(currentMonthYear) }
+    var selectedMonthYear by remember { mutableStateOf(rtcCurrentMonthYear) }
     var monthDropdownExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val latestMonthYear = com.example.ui.util.RtcTimeManager.currentMonthYearString()
+            val latestYear = com.example.ui.util.RtcTimeManager.currentYearInt()
+            if (latestMonthYear != rtcCurrentMonthYear || latestYear != currentYear) {
+                if (selectedMonthYear == rtcCurrentMonthYear) {
+                    selectedMonthYear = latestMonthYear
+                }
+                rtcCurrentMonthYear = latestMonthYear
+                currentYear = latestYear
+            }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
 
     var adminList by remember { mutableStateOf<List<AdminData>>(emptyList()) }
     var showDialog by remember { mutableStateOf(false) }
@@ -85,15 +92,11 @@ fun UangDiAdminScreen(onBack: () -> Unit) {
         try {
             val parts = selectedMonthYear.trim().split(" ")
             val mName = parts.getOrNull(0) ?: ""
-            val yStr = parts.getOrNull(1) ?: ""
+            val yStr = parts.getOrNull(1) ?: currentYear.toString()
 
             val admins = ApiClient.apiService.getAdmins()
             val uangAdmin = try {
-                if (selectedMonthYear == "Semua Waktu") {
-                    ApiClient.apiService.getUangDiAdmin(all = "true")
-                } else {
-                    ApiClient.apiService.getUangDiAdmin(month = mName, year = yStr)
-                }
+                ApiClient.apiService.getUangDiAdmin(month = mName, year = yStr)
             } catch (e: Exception) {
                 emptyList<com.example.ui.data.remote.UangAdminResponse>()
             }
@@ -251,7 +254,23 @@ fun UangDiAdminScreen(onBack: () -> Unit) {
 
             items(adminList) { admin ->
                 AdminItemCard(
-                    onPelangganClick = { selectedAdmin = admin; showDialog = true; coroutineScope.launch { try { isLoadingDialog = true; val allPayments = com.example.ui.data.remote.ApiClient.apiService.getPembayaranHistory(); dialogPayments = allPayments.filter { it.admin_name == admin.name } } catch(e: Exception) {} finally { isLoadingDialog = false } } }, 
+                    onPelangganClick = {
+                        selectedAdmin = admin
+                        showDialog = true
+                        coroutineScope.launch {
+                            try {
+                                isLoadingDialog = true
+                                val parts = selectedMonthYear.trim().split(" ")
+                                val mName = parts.getOrNull(0) ?: ""
+                                val yStr = parts.getOrNull(1) ?: currentYear.toString()
+                                val allPayments = com.example.ui.data.remote.ApiClient.apiService.getPembayaranHistory(month = mName, year = yStr)
+                                dialogPayments = allPayments.filter { it.admin_name == admin.name }
+                            } catch(e: Exception) {
+                            } finally {
+                                isLoadingDialog = false
+                            }
+                        }
+                    }, 
                     admin = admin,
                     textMain = textMain,
                     textSecondary = textSecondary,
