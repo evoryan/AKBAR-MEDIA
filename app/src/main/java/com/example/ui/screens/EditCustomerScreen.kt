@@ -78,6 +78,7 @@ fun EditCustomerScreen(customerId: String,
     var secretInput by remember { mutableStateOf("") }
     var isFirstAreaLoad by remember { mutableStateOf(true) }
     var selectedOdp by remember { mutableStateOf<OdpItem?>(null) }
+    var selectedOdpType by remember { mutableStateOf("") }
     var selectedPort by remember { mutableStateOf("") }
     
     var additionalCost1 by remember { mutableStateOf("") }
@@ -729,13 +730,33 @@ fun EditCustomerScreen(customerId: String,
         )
     }
 
+    val isSelectedOdpRasio = remember(selectedOdp, rasioList, selectedOdpType) {
+        val odp = selectedOdp
+        if (odp == null) {
+            false
+        } else if (selectedOdpType.equals("Rasio", ignoreCase = true)) {
+            true
+        } else if (rasioList.any { it.name.trim().equals(odp.name.trim(), ignoreCase = true) }) {
+            true
+        } else {
+            odp.portInput.isNotBlank() && odp.portInput.trim().equals(odp.name.trim(), ignoreCase = true)
+        }
+    }
+
     if (showOdpDialog) {
         var odpSearchQuery by remember { mutableStateOf("") }
         val selectableItems = remember(odps, odcList, rasioList, selectedArea, odpSearchQuery) {
             val list = mutableListOf<EditSelectableConnectionItem>()
+            val rasioNameSet = rasioList.map { it.name.trim().lowercase() }.toSet()
             
-            // 1. Add ODPs
+            // 1. Add ODPs (skip auto-created mirror records of Rasio items)
             odps.forEach { odp ->
+                val isRasioMirror = rasioNameSet.contains(odp.name.trim().lowercase()) ||
+                    (odp.portInput.isNotBlank() && odp.portInput.trim().equals(odp.name.trim(), ignoreCase = true))
+                if (isRasioMirror && rasioNameSet.contains(odp.name.trim().lowercase())) {
+                    return@forEach
+                }
+
                 val matchingOdc = odcList.find { it.id == odp.odcId || it.name == odp.portInput || odp.portInput.contains(it.name) }
                 val matchingRasio = rasioList.find { it.name == odp.portInput || odp.portInput.contains(it.name) }
                 val odpArea = odp.area.ifEmpty { matchingOdc?.area ?: matchingRasio?.area ?: "" }
@@ -747,15 +768,17 @@ fun EditCustomerScreen(customerId: String,
                         (matchingRasio?.name?.contains(odpSearchQuery, ignoreCase = true) == true)
                         
                 if (matchesArea && matchesSearch) {
+                    val effectiveType = if (isRasioMirror) "Rasio" else "ODP"
+                    val effectivePortCount = if (isRasioMirror) 2 else odp.portCount
                     list.add(
                         EditSelectableConnectionItem(
                             id = "odp_${odp.id}",
                             name = odp.name,
-                            type = "ODP",
+                            type = effectiveType,
                             originalId = odp.id,
-                            portCount = odp.portCount,
+                            portCount = effectivePortCount,
                             area = odpArea,
-                            details = "ODC: ${matchingOdc?.name ?: odp.portInput.takeIf { it.isNotEmpty() } ?: "-"} | Rasio: ${matchingRasio?.name ?: matchingRasio?.size ?: "-"}"
+                            details = if (isRasioMirror) "Port: 2 (A & B)" else "ODC: ${matchingOdc?.name ?: odp.portInput.takeIf { it.isNotEmpty() } ?: "-"} | Rasio: ${matchingRasio?.name ?: matchingRasio?.size ?: "-"}"
                         )
                     )
                 }
@@ -781,22 +804,21 @@ fun EditCustomerScreen(customerId: String,
                 }
             }
             
-            // 3. Add Rasios
+            // 3. Add Rasios (Rasio splitter selalu memiliki 2 port output: A dan B)
             rasioList.forEach { rasio ->
                 val matchesArea = selectedArea == null || rasio.area.equals(selectedArea?.name ?: "", ignoreCase = true)
                 val matchesSearch = odpSearchQuery.isEmpty() || rasio.name.contains(odpSearchQuery, ignoreCase = true)
                 
                 if (matchesArea && matchesSearch) {
-                    val pCount = rasio.size.split(":").lastOrNull()?.toIntOrNull() ?: 8
                     list.add(
                         EditSelectableConnectionItem(
                             id = "rasio_${rasio.id}",
                             name = rasio.name,
                             type = "Rasio",
                             originalId = rasio.id,
-                            portCount = pCount,
+                            portCount = 2,
                             area = rasio.area,
-                            details = "Lokasi: ${rasio.location} | Ukuran: ${rasio.size}"
+                            details = "Lokasi: ${rasio.location} | Ukuran: ${rasio.size} | Port: A & B"
                         )
                     )
                 }
@@ -845,18 +867,26 @@ fun EditCustomerScreen(customerId: String,
                                         .clickable {
                                             coroutineScope.launch {
                                                 try {
+                                                    selectedOdpType = item.type
                                                     if (item.type == "ODP") {
                                                         selectedOdp = odps.find { it.id == item.originalId }
                                                     } else {
+                                                        val targetPortCount = if (item.type == "Rasio") 2 else item.portCount
                                                         val existingOdp = odps.find { it.name.equals(item.name, ignoreCase = true) }
                                                         if (existingOdp != null) {
-                                                            selectedOdp = existingOdp
+                                                            if (item.type == "Rasio" && existingOdp.portCount != 2) {
+                                                                val fixedOdp = existingOdp.copy(portCount = 2)
+                                                                runCatching { ApiClient.apiService.updateOdp(existingOdp.id, fixedOdp) }
+                                                                selectedOdp = fixedOdp
+                                                            } else {
+                                                                selectedOdp = existingOdp
+                                                            }
                                                         } else {
                                                             val newOdp = com.example.ui.data.OdpItem(
                                                                 id = "",
                                                                 name = item.name,
                                                                 odcId = if (item.type == "ODC") item.originalId else "0",
-                                                                portCount = item.portCount,
+                                                                portCount = targetPortCount,
                                                                 portInput = if (item.type == "Rasio") item.name else "",
                                                                 area = item.area
                                                             )
@@ -906,14 +936,21 @@ fun EditCustomerScreen(customerId: String,
 
     if (showPortDialog && selectedOdp != null) {
         val odp = selectedOdp!!
+        val portOptions = if (isSelectedOdpRasio) {
+            listOf("A", "B")
+        } else {
+            (1..odp.portCount.coerceAtLeast(1)).map { it.toString() }
+        }
         AlertDialog(
             onDismissRequest = { showPortDialog = false },
-            title = { Text("Pilih Port ODP") },
+            title = { Text(if (isSelectedOdpRasio) "Pilih Port Rasio (A / B)" else "Pilih Port ODP") },
             text = {
                 LazyColumn {
-                    items(odp.portCount) { index ->
-                        val portNum = (index + 1).toString()
-                        val customerOnPort = customers.find { it.odpId == odp.id && it.odpPort == portNum }
+                    items(portOptions.size) { index ->
+                        val portNum = portOptions[index]
+                        val customerOnPort = customers.find {
+                            it.odpId == odp.id && it.odpPort?.trim().equals(portNum, ignoreCase = true)
+                        }
                         val isUsed = customerOnPort != null && customerOnPort.id != customerId
                         
                         Row(
@@ -1417,18 +1454,29 @@ fun EditCustomerScreen(customerId: String,
 
                         // ODP Details
                         if (selectedOdp != null) {
-                            val totalPorts = selectedOdp!!.portCount
-                            val usedPorts = customers.count { it.odpId == selectedOdp!!.id && !it.odpPort.isNullOrBlank() }
-                            val emptyPorts = totalPorts - usedPorts
+                            val totalPorts = if (isSelectedOdpRasio) 2 else selectedOdp!!.portCount
+                            val usedPorts = if (isSelectedOdpRasio) {
+                                customers.count {
+                                    it.odpId == selectedOdp!!.id &&
+                                        (it.odpPort?.trim().equals("A", ignoreCase = true) || it.odpPort?.trim().equals("B", ignoreCase = true))
+                                }
+                            } else {
+                                customers.count { it.odpId == selectedOdp!!.id && !it.odpPort.isNullOrBlank() }
+                            }
+                            val emptyPorts = (totalPorts - usedPorts).coerceAtLeast(0)
                             
                             Card(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                                 colors = CardDefaults.cardColors(containerColor = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF11111A) else androidx.compose.ui.graphics.Color(0xFFFFFFFF))
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    Text("Informasi ODP: ${selectedOdp!!.name}", color = neonCyan, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (isSelectedOdpRasio) "Informasi Rasio: ${selectedOdp!!.name}" else "Informasi ODP: ${selectedOdp!!.name}",
+                                        color = neonCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text("Total Port: $totalPorts", color = textMain)
+                                    Text(if (isSelectedOdpRasio) "Total Port: 2 (Port A & B)" else "Total Port: $totalPorts", color = textMain)
                                     Text("Port Terpakai: $usedPorts", color = errorRed)
                                     Text("Port Kosong: $emptyPorts", color = successGreen)
                                 }

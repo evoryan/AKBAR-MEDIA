@@ -88,6 +88,8 @@ fun CustomerDetailScreen(
     
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val db = remember { com.example.ui.data.local.AppDatabase.getDatabase(context) }
+    val localTagihanList by db.tagihanDao().getAllTagihan().collectAsState(initial = emptyList())
     
     var customer by remember { mutableStateOf<Customer?>(null) }
     var odpItem by remember { mutableStateOf<OdpItem?>(null) }
@@ -142,6 +144,29 @@ fun CustomerDetailScreen(
             } catch (e: Exception) {
                 e.printStackTrace()
                 Toast.makeText(context, "Gagal mengunggah background: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+            } finally {
+                isUploadingHeader = false
+            }
+        }
+    }
+
+    fun deleteHeaderBg() {
+        coroutineScope.launch {
+            try {
+                isUploadingHeader = true
+                val deleteResult = runCatching {
+                    ApiClient.apiService.deleteCustomerHeaderBg(customerId)
+                }
+                if (deleteResult.isFailure) {
+                    customer?.let { currentCust ->
+                        ApiClient.apiService.updateCustomer(customerId, currentCust.copy(headerBgUrl = ""))
+                    }
+                }
+                customer = customer?.copy(headerBgUrl = "")
+                Toast.makeText(context, "Foto background header berhasil dihapus!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Toast.makeText(context, "Gagal menghapus foto header: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
             } finally {
                 isUploadingHeader = false
             }
@@ -347,10 +372,39 @@ fun CustomerDetailScreen(
                         coroutineScope.launch {
                             try {
                                 val amount = customer?.getTotalBillAmount()?.toDouble() ?: 0.0
-                                ApiClient.apiService.payBilling(PaymentRequest(customerId, "Admin", amount))
+                                val curMonth = com.example.ui.util.RtcTimeManager.currentIndoMonth()
+                                val curYearInt = com.example.ui.util.RtcTimeManager.currentYearInt()
+                                val curMonthYear = "$curMonth $curYearInt"
+                                ApiClient.apiService.payBilling(
+                                    PaymentRequest(
+                                        customerId = customerId,
+                                        adminName = "Admin",
+                                        totalAmount = amount,
+                                        months = listOf(curMonthYear)
+                                    )
+                                )
                                 val custIdInt = customerId.toIntOrNull()
                                 if (custIdInt != null) {
-                                    com.example.ui.data.local.AppDatabase.getDatabase(context).pelangganDao().updateStatus(custIdInt, "LUNAS CASH")
+                                    db.pelangganDao().updateStatus(custIdInt, "LUNAS CASH")
+                                    val existing = localTagihanList.firstOrNull { t ->
+                                        t.customer_id == custIdInt && isTagihanInMonthRecap(t, curMonth, curYearInt.toString())
+                                    }
+                                    val updatedRow = if (existing != null) {
+                                        existing.copy(status = "LUNAS CASH", admin_name = "Admin", amount = amount)
+                                    } else {
+                                        val nextId = ((localTagihanList.maxOfOrNull { it.id } ?: 0).coerceAtLeast(100000)) + 1
+                                        com.example.ui.data.local.TagihanEntity(
+                                            id = nextId,
+                                            customer_id = custIdInt,
+                                            bulan = curMonth,
+                                            tahun = curYearInt,
+                                            amount = amount,
+                                            status = "LUNAS CASH",
+                                            admin_name = "Admin",
+                                            created_at = formatCreatedAtFromMonthYear(curMonthYear)
+                                        )
+                                    }
+                                    db.tagihanDao().insertAll(listOf(updatedRow))
                                 }
                                 Toast.makeText(context, "Pembayaran berhasil!", Toast.LENGTH_SHORT).show()
                                 showPaymentDialog = false
@@ -1307,8 +1361,14 @@ fun CustomerDetailScreen(
                                 Text(customer?.getFormattedTotalBill() ?: "Rp. 0", color = lightBlue, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
 
-                            val isCustomerPaid = customer?.status?.contains("belum", ignoreCase = true) != true &&
-                                    customer?.status?.contains("isolir", ignoreCase = true) != true
+                            val isCustomerPaid = customer?.let { c ->
+                                isCustomerPaidForMonth(
+                                    customer = c,
+                                    month = com.example.ui.util.RtcTimeManager.currentIndoMonth(),
+                                    year = com.example.ui.util.RtcTimeManager.currentYearString(),
+                                    tagihanList = localTagihanList
+                                )
+                            } == true
                             val currentBillStatus = if (isCustomerPaid) "LUNAS" else "BELUM BAYAR"
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -1404,6 +1464,31 @@ fun CustomerDetailScreen(
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Ambil dari Kamera")
+                    }
+
+                    val hasExistingHeaderPhoto = !formatInvoiceUrl(customer?.header_bg_url).isNullOrBlank() || !customer?.header_bg_url.isNullOrBlank()
+                    OutlinedButton(
+                        onClick = {
+                            showImagePickerDialog = false
+                            deleteHeaderBg()
+                        },
+                        enabled = hasExistingHeaderPhoto,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("btn_delete_header_bg"),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFFEF4444),
+                            disabledContentColor = textSecondary.copy(alpha = 0.5f)
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (hasExistingHeaderPhoto) Color(0xFFEF4444) else textSecondary.copy(alpha = 0.3f)
+                        )
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Hapus Foto", fontWeight = FontWeight.SemiBold)
                     }
                 }
             },

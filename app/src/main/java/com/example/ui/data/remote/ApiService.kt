@@ -373,6 +373,11 @@ interface ApiService {
         @Part image: okhttp3.MultipartBody.Part
     ): CustomerHeaderUploadResponse
 
+    @DELETE("api/customers/{id}/header-bg")
+    suspend fun deleteCustomerHeaderBg(
+        @Path("id") id: String
+    ): ApiResponse
+
     @Multipart
     @POST("api/settings/upload-logo")
     suspend fun uploadCompanyLogo(

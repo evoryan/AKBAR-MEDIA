@@ -38,38 +38,46 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 db.statusRouterDao().getAllStatusRouter()
             ) { pelangganList, tagihanList, routerStatusList ->
                 val filteredPelanggan = pelangganList.filter { com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.package_name) && it.status != "TERHAPUS" }
-                val paidCount = filteredPelanggan.count { it.status.contains("LUNAS", ignoreCase = true) || it.status.contains("SUDAH", ignoreCase = true) }
-                val unpaidCount = (filteredPelanggan.size - paidCount).coerceAtLeast(0)
-
-                // Total global revenue lunas bayar memperhitungkan nilai tagihan riil (diskon, prorata, ppn, biaya tambahan)
-                val customerBillMap = filteredPelanggan.associate { p ->
-                    val base = com.example.ui.util.InvoiceGenerator.parseInvoiceAmount(p.price)
-                    val disc = com.example.ui.util.InvoiceGenerator.parseInvoiceAmount(p.discount)
-                    val add1 = com.example.ui.util.InvoiceGenerator.parseInvoiceAmount(p.additionalCost1)
-                    val add2 = com.example.ui.util.InvoiceGenerator.parseInvoiceAmount(p.additionalCost2)
-                    p.id to (base - disc + add1 + add2).coerceAtLeast(0L).toDouble()
-                }
+                val filteredCustomers = filteredPelanggan.map { it.toCustomer() }
 
                 // Total akumulasi tagihan pelanggan (seluruh tagihan pelanggan akhir)
                 val totalAkumulasiTagihan = filteredPelanggan.sumOf { it.getTotalBillAmount().toDouble() }
 
-                // Nilai pemasukan dari pembayaran pelanggan yang sudah membayar pada bulan berjalan (mulai dari 0 setiap awal bulan sesuai waktu RTC)
+                // Nilai pemasukan dan jumlah lunas/belum bayar pada bulan berjalan (mulai dari 0 setiap awal bulan sesuai waktu RTC)
                 val curMonthName = com.example.ui.util.RtcTimeManager.currentIndoMonth()
-                val curMonthPadded = com.example.ui.util.RtcTimeManager.currentMonthNumberPadded()
-                val curYearInt = com.example.ui.util.RtcTimeManager.currentYearInt()
-                val curYearMonthPrefix = "$curYearInt-$curMonthPadded"
+                val curYearStr = com.example.ui.util.RtcTimeManager.currentYearString()
 
-                val paidTagihanList = tagihanList.filter { t ->
-                    val isPaidStatus = t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
-                    val matchesCurrentMonth = (t.bulan.equals(curMonthName, ignoreCase = true) && (t.tahun == 0 || t.tahun == curYearInt)) ||
-                        (t.created_at?.startsWith(curYearMonthPrefix) == true)
-                    isPaidStatus && matchesCurrentMonth
+                val monthTagihanByCustomer = tagihanList
+                    .filter { t -> isTagihanInMonthRecap(t, curMonthName, curYearStr) }
+                    .groupBy { it.customer_id }
+
+                val paidCount = filteredCustomers.count { customer ->
+                    isCustomerPaidForMonth(
+                        customer = customer,
+                        month = curMonthName,
+                        year = curYearStr,
+                        tagihanList = tagihanList,
+                        monthTagihanByCustomer = monthTagihanByCustomer
+                    )
                 }
-                var sumPemasukanPaid = 0.0
-                paidTagihanList.forEach { t ->
-                    val amt = if (t.amount > 0.0) t.amount else (customerBillMap[t.customer_id] ?: 0.0)
-                    sumPemasukanPaid += amt
+                val unpaidCount = filteredCustomers.count { customer ->
+                    isRegisteredBeforeOrInMonth(customer, curMonthName, curYearStr) &&
+                    !isCustomerPaidForMonth(
+                        customer = customer,
+                        month = curMonthName,
+                        year = curYearStr,
+                        tagihanList = tagihanList,
+                        monthTagihanByCustomer = monthTagihanByCustomer
+                    )
                 }
+
+                val sumPemasukanPaid = calculateTotalPaidBills(
+                    customers = filteredCustomers,
+                    tagihanList = tagihanList,
+                    month = curMonthName,
+                    year = curYearStr,
+                    monthTagihanByCustomer = monthTagihanByCustomer
+                ).toDouble()
 
                 val summaryResponse = DashboardSummaryResponse(
                     totalCustomers = filteredPelanggan.size,

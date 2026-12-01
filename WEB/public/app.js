@@ -1223,27 +1223,35 @@ function isTagihanInMonthRecap(t, monthVal, yearVal) {
     } else if (monthVal) {
         monthIdx = INDO_MONTHS.findIndex(m => m.toLowerCase() === String(monthVal).toLowerCase());
     }
+    if (monthIdx < 0) return false;
     const yearInt = parseInt(yearVal) || new Date().getFullYear();
     const tYear = parseInt(t.tahun) || 0;
-    const yearMatches = (tYear === yearInt) || (tYear === 0 && (String(t.bulan).includes(String(yearInt)) || (t.created_at && String(t.created_at).startsWith(String(yearInt)))));
 
     const monthName = (monthIdx >= 0 && monthIdx < INDO_MONTHS.length) ? INDO_MONTHS[monthIdx] : '';
     const monthNumStr = String(monthIdx + 1).padStart(2, '0');
     const monthNumSingle = String(monthIdx + 1);
 
-    const tBulan = String(t.bulan || '').toLowerCase();
-    const monthMatches = (monthName && tBulan.includes(monthName.toLowerCase())) ||
-                         (tBulan === monthNumStr || tBulan.includes(`-${monthNumStr}`) || tBulan.includes(`/${monthNumStr}`)) ||
-                         (tBulan === monthNumSingle);
-
-    if (yearMatches && monthMatches) return true;
-
-    if (!t.bulan || tYear === 0) {
+    const tBulan = String(t.bulan || '').trim().toLowerCase();
+    if (tBulan.length > 0) {
+        const monthMatches = (monthName && tBulan.includes(monthName.toLowerCase())) ||
+                             (tBulan === monthNumStr || tBulan.includes(`-${monthNumStr}`) || tBulan.includes(`/${monthNumStr}`)) ||
+                             (tBulan === monthNumSingle);
+        if (!monthMatches) return false;
+        if (tYear > 0) return tYear === yearInt;
+        const yearInBulan = tBulan.match(/\b(20\d{2})\b/);
+        if (yearInBulan) return parseInt(yearInBulan[1]) === yearInt;
         if (t.created_at) {
             const d = new Date(t.created_at);
-            if (!isNaN(d.getTime())) {
-                return d.getFullYear() === yearInt && (monthIdx < 0 || d.getMonth() === monthIdx);
-            }
+            if (!isNaN(d.getTime())) return d.getFullYear() === yearInt;
+        }
+        return yearInt === new Date().getFullYear();
+    }
+
+    if (tYear > 0 && tYear !== yearInt) return false;
+    if (t.created_at) {
+        const d = new Date(t.created_at);
+        if (!isNaN(d.getTime())) {
+            return d.getFullYear() === yearInt && d.getMonth() === monthIdx;
         }
     }
     return false;
@@ -1251,20 +1259,11 @@ function isTagihanInMonthRecap(t, monthVal, yearVal) {
 
 function isCustomerPaidForPeriod(customer, monthVal, yearVal) {
     const custId = parseInt(customer.id);
-    if (!isNaN(custId) && tagihanList.length > 0) {
+    if (!isNaN(custId) && Array.isArray(tagihanList) && tagihanList.length > 0) {
         const custTagihans = tagihanList.filter(t => parseInt(t.customer_id) === custId && isTagihanInMonthRecap(t, monthVal, yearVal));
         if (custTagihans.length > 0) {
             return custTagihans.some(t => String(t.status || '').toUpperCase().includes('LUNAS') || String(t.status || '').toUpperCase().includes('SUDAH'));
         }
-    }
-
-    // Fallback if no specific tagihan records exist in DB for this period
-    const curMonthIdx = new Date().getMonth();
-    const curYear = new Date().getFullYear().toString();
-    const isCurrent = (!monthVal || parseInt(monthVal) === (curMonthIdx + 1) || INDO_MONTHS[curMonthIdx].toLowerCase() === String(monthVal).toLowerCase()) &&
-                      (!yearVal || String(yearVal) === curYear);
-    if (isCurrent) {
-        return (customer.status || '').toUpperCase().includes('LUNAS') || (customer.status || '').toUpperCase().includes('SUDAH');
     }
     return false;
 }
@@ -1332,7 +1331,14 @@ function filterBilling() {
     unpaidList.forEach(c => totalUnpaidAmount += getCustomerBillAmount(c));
 
     let totalPaidAmount = 0;
-    paidList.forEach(c => totalPaidAmount += getCustomerBillAmount(c));
+    paidList.forEach(c => {
+        const custId = parseInt(c.id);
+        const paidRec = (!isNaN(custId) && Array.isArray(tagihanList))
+            ? tagihanList.find(t => parseInt(t.customer_id) === custId && isTagihanInMonthRecap(t, monthVal, yearVal) && (String(t.status || '').toUpperCase().includes('LUNAS') || String(t.status || '').toUpperCase().includes('SUDAH')))
+            : null;
+        const recAmt = paidRec ? (parseFloat(paidRec.amount) || 0) : 0;
+        totalPaidAmount += (recAmt > 0 ? recAmt : getCustomerBillAmount(c));
+    });
 
     const totalTarget = totalUnpaidAmount + totalPaidAmount;
 

@@ -493,6 +493,7 @@ fun DashboardScreen(
                                         .groupBy { it.customer_id }
                                     val hasAnyTagihanInMonth = monthTagihanByCustomer.isNotEmpty()
                                     filteredCustomers.count { customer ->
+                                        isRegisteredBeforeOrInMonth(customer, selectedMonth, selectedYear) &&
                                         !isCustomerPaidForMonth(
                                             customer = customer,
                                             month = selectedMonth,

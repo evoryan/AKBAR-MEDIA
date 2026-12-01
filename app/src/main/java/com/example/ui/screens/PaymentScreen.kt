@@ -1296,14 +1296,47 @@ $monthsDetailText
                                     if (custIdInt != null) {
                                         db.pelangganDao().updateStatus(custIdInt, "LUNAS CASH")
                                         val perMonthAmount = if (monthsToPay.isNotEmpty()) finalAmount.toDouble() / monthsToPay.size else finalAmount.toDouble()
+                                        val adminNameStr = currentUser?.name ?: "Admin"
+                                        val matchedMonths = mutableSetOf<String>()
                                         val updatedTagihans = localTagihanList.map { t ->
-                                            if (t.customer_id == custIdInt && monthsToPay.any { m ->
+                                            val matchedPeriod = monthsToPay.firstOrNull { m ->
                                                 val p = m.trim().split(" ")
-                                                isTagihanInMonthRecap(t, p.getOrNull(0) ?: "", p.getOrNull(1) ?: "", monthsList)
-                                            }) {
-                                                t.copy(status = "LUNAS CASH", admin_name = currentUser?.name ?: "Admin", amount = perMonthAmount, created_at = formattedCreatedAt)
+                                                val mName = p.getOrNull(0) ?: ""
+                                                val yName = p.getOrNull(1) ?: com.example.ui.util.RtcTimeManager.currentYearString()
+                                                isTagihanInMonthRecap(t, mName, yName, monthsList)
+                                            }
+                                            if (t.customer_id == custIdInt && matchedPeriod != null) {
+                                                matchedMonths.add(matchedPeriod)
+                                                t.copy(
+                                                    status = "LUNAS CASH",
+                                                    admin_name = adminNameStr,
+                                                    amount = perMonthAmount,
+                                                    created_at = formatCreatedAtFromMonthYear(matchedPeriod)
+                                                )
                                             } else {
                                                 t
+                                            }
+                                        }.toMutableList()
+
+                                        var maxTagihanId = (localTagihanList.maxOfOrNull { it.id } ?: 0).coerceAtLeast(100000)
+                                        for (m in monthsToPay) {
+                                            if (!matchedMonths.contains(m)) {
+                                                val p = m.trim().split(" ")
+                                                val mName = p.getOrNull(0) ?: com.example.ui.util.RtcTimeManager.currentIndoMonth()
+                                                val yInt = p.getOrNull(1)?.toIntOrNull() ?: com.example.ui.util.RtcTimeManager.currentYearInt()
+                                                maxTagihanId += 1
+                                                updatedTagihans.add(
+                                                    com.example.ui.data.local.TagihanEntity(
+                                                        id = maxTagihanId,
+                                                        customer_id = custIdInt,
+                                                        bulan = mName,
+                                                        tahun = yInt,
+                                                        amount = perMonthAmount,
+                                                        status = "LUNAS CASH",
+                                                        admin_name = adminNameStr,
+                                                        created_at = formatCreatedAtFromMonthYear(m)
+                                                    )
+                                                )
                                             }
                                         }
                                         db.tagihanDao().insertAll(updatedTagihans)

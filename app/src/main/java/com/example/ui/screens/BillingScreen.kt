@@ -143,37 +143,51 @@ fun isTagihanInMonthRecap(
     val monthIdx = monthsList.indexOfFirst { it.equals(month, ignoreCase = true) }
     if (monthIdx < 0) return false
     val yearInt = year.trim().toIntOrNull() ?: return false
-
-    // 1. Cek kesesuaian tahun dan bulan pada field tagihan
     val yearStr = yearInt.toString()
-    val yearMatches = t.tahun == yearInt ||
-            (t.tahun == 0 && (t.bulan.contains(yearStr) || (t.created_at != null && t.created_at.startsWith(yearStr))))
 
     val monthNumberStr = if (monthIdx + 1 < 10) "0${monthIdx + 1}" else "${monthIdx + 1}"
     val monthNumberSingle = (monthIdx + 1).toString()
     val engMonthName = if (monthIdx in DEFAULT_ENG_MONTHS.indices) DEFAULT_ENG_MONTHS[monthIdx] else ""
 
     val tBulanTrim = t.bulan.trim()
-    val monthMatches = tBulanTrim.equals(month, ignoreCase = true) ||
-            tBulanTrim.contains(month, ignoreCase = true) ||
-            (engMonthName.isNotEmpty() && tBulanTrim.contains(engMonthName, ignoreCase = true)) ||
-            (tBulanTrim == monthNumberStr || tBulanTrim.contains("-$monthNumberStr") || tBulanTrim.contains("/$monthNumberStr")) ||
-            (tBulanTrim == monthNumberSingle)
 
-    if (yearMatches && monthMatches) {
-        return true
-    }
+    // 1. Jika field bulan tidak kosong, wajib cocok dengan bulan terpilih (jangan tertimpa oleh created_at bulan lain)
+    if (tBulanTrim.isNotEmpty()) {
+        val monthMatches = tBulanTrim.equals(month, ignoreCase = true) ||
+                tBulanTrim.contains(month, ignoreCase = true) ||
+                (engMonthName.isNotEmpty() && tBulanTrim.contains(engMonthName, ignoreCase = true)) ||
+                (tBulanTrim == monthNumberStr || tBulanTrim.contains("-$monthNumberStr") || tBulanTrim.contains("/$monthNumberStr")) ||
+                (tBulanTrim == monthNumberSingle)
+        if (!monthMatches) return false
 
-    // 2. Fallback jika bulan atau tahun pada t kosong, cek dari tanggal created_at
-    if (tBulanTrim.isEmpty() || t.tahun == 0) {
+        if (t.tahun > 0) {
+            return t.tahun == yearInt
+        }
+        val yearInBulanMatch = Regex("\\b(20\\d{2})\\b").find(tBulanTrim)
+        if (yearInBulanMatch != null) {
+            return yearInBulanMatch.groupValues[1] == yearStr
+        }
         val createdAt = t.created_at
         if (!createdAt.isNullOrBlank()) {
-            if (createdAt.startsWith("$yearStr-$monthNumberStr")) return true
-            val (startMillis, endMillis) = getMonthDateRange(monthIdx, yearInt)
+            if (createdAt.startsWith(yearStr)) return true
             val createdMillis = parseDateToMillis(createdAt)
-            if (createdMillis != null && createdMillis in startMillis..endMillis) {
-                return true
+            if (createdMillis != null) {
+                val cal = java.util.Calendar.getInstance().apply { timeInMillis = createdMillis }
+                return cal.get(java.util.Calendar.YEAR) == yearInt
             }
+        }
+        return yearInt == com.example.ui.util.RtcTimeManager.currentYearInt()
+    }
+
+    // 2. Fallback hanya jika t.bulan kosong, cek dari tanggal created_at
+    if (t.tahun > 0 && t.tahun != yearInt) return false
+    val createdAt = t.created_at
+    if (!createdAt.isNullOrBlank()) {
+        if (createdAt.startsWith("$yearStr-$monthNumberStr")) return true
+        val (startMillis, endMillis) = getMonthDateRange(monthIdx, yearInt)
+        val createdMillis = parseDateToMillis(createdAt)
+        if (createdMillis != null && createdMillis in startMillis..endMillis) {
+            return true
         }
     }
 
@@ -187,43 +201,19 @@ fun isCustomerPaidForMonth(
     tagihanList: List<com.example.ui.data.local.TagihanEntity>,
     monthsList: List<String> = DEFAULT_INDO_MONTHS,
     monthTagihanByCustomer: Map<Int, List<com.example.ui.data.local.TagihanEntity>>? = null,
-    hasAnyTagihanInMonthOverride: Boolean? = null
+    @Suppress("UNUSED_PARAMETER") hasAnyTagihanInMonthOverride: Boolean? = null
 ): Boolean {
-    val custId = customer.id.toIntOrNull()
-    if (custId != null) {
-        val tagihanForCustInMonth = if (monthTagihanByCustomer != null) {
-            monthTagihanByCustomer[custId].orEmpty()
-        } else {
-            tagihanList.filter { t ->
-                t.customer_id == custId && isTagihanInMonthRecap(t, month, year, monthsList)
-            }
-        }
-        if (tagihanForCustInMonth.isNotEmpty()) {
-            return tagihanForCustInMonth.any { t ->
-                t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
-            }
+    val custId = customer.id.toIntOrNull() ?: return false
+    val tagihanForCustInMonth = if (monthTagihanByCustomer != null) {
+        monthTagihanByCustomer[custId].orEmpty()
+    } else {
+        tagihanList.filter { t ->
+            t.customer_id == custId && isTagihanInMonthRecap(t, month, year, monthsList)
         }
     }
-
-    // Periksa apakah periode yang dipilih adalah bulan & tahun berjalan TERLEBIH DAHULU sesuai waktu RTC
-    // sehingga saat pindah ke bulan depan (misal November ke Desember) tidak memindai seluruh tagihanList berulang-ulang
-    val curMonthName = com.example.ui.util.RtcTimeManager.currentIndoMonth()
-    val curYear = com.example.ui.util.RtcTimeManager.currentYearString()
-
-    val isCurrentPeriod = month.equals(curMonthName, ignoreCase = true) && year.trim() == curYear
-    if (!isCurrentPeriod) {
-        return false
+    return tagihanForCustInMonth.any { t ->
+        t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
     }
-
-    // Hanya gunakan fallback jika sama sekali belum ada record tagihan di tagihanList untuk bulan berjalan ini
-    val hasAnyTagihanInMonth = hasAnyTagihanInMonthOverride
-        ?: monthTagihanByCustomer?.isNotEmpty()
-        ?: tagihanList.any { isTagihanInMonthRecap(it, month, year, monthsList) }
-    if (!hasAnyTagihanInMonth) {
-        return customer.status.contains("LUNAS", ignoreCase = true) || customer.status.contains("SUDAH", ignoreCase = true)
-    }
-
-    return false
 }
 
 fun calculateTotalPaidBills(
@@ -234,48 +224,27 @@ fun calculateTotalPaidBills(
     monthsList: List<String> = DEFAULT_INDO_MONTHS,
     monthTagihanByCustomer: Map<Int, List<com.example.ui.data.local.TagihanEntity>>? = null
 ): Long {
+    if (customers.isEmpty()) return 0L
     val custMap = customers.associateBy { it.id.toIntOrNull() }
     val allowedCustIds = custMap.keys.filterNotNull().toSet()
+    if (allowedCustIds.isEmpty()) return 0L
 
     val groupedByCust = monthTagihanByCustomer ?: tagihanList
         .filter { isTagihanInMonthRecap(it, month, year, monthsList) }
         .groupBy { it.customer_id }
-    val hasAnyInMonth = groupedByCust.isNotEmpty()
 
-    // 1. Ambil seluruh record tagihan yang statusnya LUNAS pada bulan dan tahun terpilih
-    val accountedCustIds = mutableSetOf<Int>()
+    // Hitung tagihan yang statusnya LUNAS pada bulan dan tahun terpilih (mulai dari 0 setiap awal bulan)
     var totalPaid = 0L
 
     for ((cId, custTagihans) in groupedByCust) {
-        if (allowedCustIds.isNotEmpty() && !allowedCustIds.contains(cId)) continue
-        for (t in custTagihans) {
-            if (t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)) {
-                val amt = t.amount.toLong()
-                val customerAmt = custMap[t.customer_id]?.getTotalBillAmount() ?: 0L
-                totalPaid += if (amt > 0L) amt else customerAmt
-                accountedCustIds.add(t.customer_id)
-            }
+        if (!allowedCustIds.contains(cId)) continue
+        val paidRecord = custTagihans.firstOrNull { t ->
+            t.status.contains("LUNAS", ignoreCase = true) || t.status.contains("SUDAH", ignoreCase = true)
         }
-    }
-
-    // 2. Tambahkan pelanggan yang terdeteksi lunas untuk bulan ini jika belum tercatat di tagihanList
-    if (!hasAnyInMonth) {
-        for (customer in customers) {
-            val custId = customer.id.toIntOrNull()
-            if (custId != null && !accountedCustIds.contains(custId)) {
-                if (isCustomerPaidForMonth(
-                        customer = customer,
-                        month = month,
-                        year = year,
-                        tagihanList = tagihanList,
-                        monthsList = monthsList,
-                        monthTagihanByCustomer = groupedByCust,
-                        hasAnyTagihanInMonthOverride = hasAnyInMonth
-                    )
-                ) {
-                    totalPaid += customer.getTotalBillAmount()
-                }
-            }
+        if (paidRecord != null) {
+            val amt = paidRecord.amount.toLong()
+            val customerAmt = custMap[cId]?.getTotalBillAmount() ?: 0L
+            totalPaid += if (amt > 0L) amt else customerAmt
         }
     }
 
@@ -877,14 +846,37 @@ fun BillingScreen(
 
                                 // 2. Perbarui Room DB seketika untuk sinkronisasi lokal instant
                                 val selectedSet = selectedCustomerIdsForBulk
+                                val updatedCustomerIds = mutableSetOf<Int>()
                                 val updatedTagihans = localTagihanList.map { t ->
                                     if (selectedSet.contains(t.customer_id.toString()) &&
                                         isTagihanInMonthRecap(t, selectedMonth, selectedYear, months)) {
+                                        updatedCustomerIds.add(t.customer_id)
                                         val cust = selectedCustomersList.find { it.id == t.customer_id.toString() }
                                         val amt = if (t.amount > 0.0) t.amount else (cust?.getTotalBillAmount()?.toDouble() ?: 0.0)
                                         t.copy(status = "LUNAS CASH", admin_name = adminName, amount = amt, created_at = formattedCreatedAt)
                                     } else {
                                         t
+                                    }
+                                }.toMutableList()
+
+                                val selectedYearInt = selectedYear.trim().toIntOrNull() ?: com.example.ui.util.RtcTimeManager.currentYearInt()
+                                var maxTagihanId = (localTagihanList.maxOfOrNull { it.id } ?: 0).coerceAtLeast(100000)
+                                for (cust in selectedCustomersList) {
+                                    val cId = cust.id.toIntOrNull() ?: continue
+                                    if (!updatedCustomerIds.contains(cId)) {
+                                        maxTagihanId += 1
+                                        updatedTagihans.add(
+                                            com.example.ui.data.local.TagihanEntity(
+                                                id = maxTagihanId,
+                                                customer_id = cId,
+                                                bulan = selectedMonth,
+                                                tahun = selectedYearInt,
+                                                amount = cust.getTotalBillAmount().toDouble(),
+                                                status = "LUNAS CASH",
+                                                admin_name = adminName,
+                                                created_at = formattedCreatedAt
+                                            )
+                                        )
                                     }
                                 }
                                 db.tagihanDao().insertAll(updatedTagihans)

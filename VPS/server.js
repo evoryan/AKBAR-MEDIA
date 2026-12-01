@@ -1738,12 +1738,29 @@ app.get('/api/tagihan', async (req, res) => {
 app.get('/api/dashboard/summary', async (req, res) => {
     try {
         const [customers] = await req.pool.query('SELECT COUNT(*) as total FROM customers WHERE status != "TERHAPUS"');
-        const [paidCustomers] = await req.pool.query('SELECT COUNT(*) as paid FROM customers WHERE status != "TERHAPUS" AND (status LIKE "%LUNAS%" OR status LIKE "%SUDAH%")');
-        const [unpaidCustomers] = await req.pool.query('SELECT COUNT(*) as unpaid FROM customers WHERE status != "TERHAPUS" AND status NOT LIKE "%LUNAS%" AND status NOT LIKE "%SUDAH%"');
         
         const filter = parseMonthYearFilter(req.query.month, req.query.year);
         const tMonth = filter.targetMonth;
         const tYear = filter.targetYear;
+        const indoMonths = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
+        const targetMonthName = indoMonths[(tMonth - 1 + 12) % 12];
+
+        const [paidRows] = await req.pool.query(
+            `SELECT COUNT(DISTINCT t.customer_id) as paid
+             FROM tagihan_bulanan t
+             JOIN customers c ON c.id = t.customer_id
+             WHERE c.status != 'TERHAPUS'
+               AND (t.status LIKE '%LUNAS%' OR t.status LIKE '%SUDAH%')
+               AND (
+                   (LOWER(TRIM(t.bulan)) LIKE ? AND (t.tahun = ? OR t.tahun IS NULL OR t.tahun = 0))
+                   OR ((t.bulan IS NULL OR TRIM(t.bulan) = '') AND MONTH(t.created_at) = ? AND YEAR(t.created_at) = ?)
+               )`,
+            [`%${targetMonthName}%`, tYear, tMonth, tYear]
+        ).catch(() => [[{ paid: 0 }]]);
+
+        const totalCustCount = Number(customers[0]?.total) || 0;
+        const paidCustCount = Number(paidRows[0]?.paid) || 0;
+        const unpaidCustCount = Math.max(0, totalCustCount - paidCustCount);
 
         let totalPemasukan = 0;
         let totalPengeluaran = 0;
@@ -1767,13 +1784,13 @@ app.get('/api/dashboard/summary', async (req, res) => {
         const uangDiAdmin = Math.max(0, totalPemasukan - totalSetor - totalPengeluaran);
 
         res.json({
-            totalCustomers: customers[0].total,
+            totalCustomers: totalCustCount,
             monthlyRevenue: monthlyRevenue,
             uangDiAdmin: uangDiAdmin,
-            activePPPoE: customers[0].total, // simplified
+            activePPPoE: totalCustCount, // simplified
             activeHotspot: 0,
-            paidCustomers: paidCustomers[0].paid,
-            unpaidCustomers: unpaidCustomers[0].unpaid
+            paidCustomers: paidCustCount,
+            unpaidCustomers: unpaidCustCount
         });
     } catch (error) {
         console.error(error);
@@ -1927,6 +1944,25 @@ app.get('/api/customers', async (req, res) => {
         }
         await ensureTenantTables(req.pool).catch(()=>{});
         const [rows] = await req.pool.query('SELECT * FROM customers').catch(() => [[]]);
+        const now = new Date();
+        const curMonthIdx = now.getMonth();
+        const curYearInt = now.getFullYear();
+        const indoMonths = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
+        const curMonthName = indoMonths[curMonthIdx];
+        const [curMonthPaidRows] = await req.pool.query(
+            `SELECT customer_id, status FROM tagihan_bulanan
+             WHERE (status LIKE '%LUNAS%' OR status LIKE '%SUDAH%')
+               AND (
+                   (LOWER(TRIM(bulan)) LIKE ? AND (tahun = ? OR tahun IS NULL OR tahun = 0))
+                   OR ((bulan IS NULL OR TRIM(bulan) = '') AND MONTH(created_at) = ? AND YEAR(created_at) = ?)
+               )`,
+            [`%${curMonthName}%`, curYearInt, curMonthIdx + 1, curYearInt]
+        ).catch(() => [[]]);
+        const curMonthPaidMap = new Map();
+        for (const tr of (curMonthPaidRows || [])) {
+            if (tr.customer_id != null) curMonthPaidMap.set(String(tr.customer_id), tr.status || 'LUNAS CASH');
+        }
+
         const scope = await getUserAccessScope(req);
         const scopedRows = (scope.role === 'COLLECTOR')
             ? (rows || []).filter(r => scope.isCustomerAllowed(r))
@@ -1937,15 +1973,21 @@ app.get('/api/customers', async (req, res) => {
             const add1 = r.additionalCost1 || r.additionalcost1 || r.additional_cost1 || '';
             const add2 = r.additionalCost2 || r.additionalcost2 || r.additional_cost2 || '';
             const snModem = r.sn_modem || r.snModem || r.serial_number || r.serialNumber || '';
+            const rawStatus = String(r.status || 'BELUM BAYAR').toUpperCase();
+            const custIdStr = r.id != null ? r.id.toString() : '';
+            let effectiveStatus = r.status || 'BELUM BAYAR';
+            if (rawStatus !== 'TERHAPUS' && !rawStatus.includes('ISOLIR')) {
+                effectiveStatus = curMonthPaidMap.get(custIdStr) || 'BELUM BAYAR';
+            }
             return {
                 ...r,
-                id: (r.id != null ? r.id.toString() : ''),
+                id: custIdStr,
                 name: (r.name != null ? String(r.name) : ''),
                 phone: (r.phone != null ? String(r.phone) : ''),
                 area: (r.area != null ? String(r.area) : ''),
                 username: (r.username != null ? String(r.username) : ''),
                 billingDate: (r.billingDate || r.billing_date || '1'),
-                status: (r.status || 'BELUM BAYAR'),
+                status: effectiveStatus,
                 price: (r.price != null ? String(r.price) : '0'),
                 discount: (r.discount != null ? String(r.discount) : '0'),
                 address: (r.address || r.alamat || ''),
@@ -2083,6 +2125,33 @@ app.get('/api/sync', async (req, res) => {
             ? (tagihan || []).filter(t => allowedCustIdSet.has(String(t.customer_id)))
             : (tagihan || []);
 
+        const nowSync = new Date();
+        const syncMonthIdx = nowSync.getMonth();
+        const syncYearInt = nowSync.getFullYear();
+        const indoMonthsSync = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
+        const syncMonthName = indoMonthsSync[syncMonthIdx];
+        const syncPaidMap = new Map();
+        for (const t of (scopedTagihan || [])) {
+            const st = String(t.status || '').toUpperCase();
+            if (!st.includes('LUNAS') && !st.includes('SUDAH')) continue;
+            const tBulan = String(t.bulan || '').trim().toLowerCase();
+            const tTahun = parseInt(t.tahun) || 0;
+            let matchesCurMonth = false;
+            if (tBulan.length > 0) {
+                if (tBulan.includes(syncMonthName) && (tTahun === 0 || tTahun === syncYearInt)) {
+                    matchesCurMonth = true;
+                }
+            } else if (t.created_at) {
+                const d = new Date(t.created_at);
+                if (!isNaN(d.getTime()) && d.getFullYear() === syncYearInt && d.getMonth() === syncMonthIdx) {
+                    matchesCurMonth = true;
+                }
+            }
+            if (matchesCurMonth && t.customer_id != null) {
+                syncPaidMap.set(String(t.customer_id), t.status || 'LUNAS CASH');
+            }
+        }
+
         res.json({
             customers: scopedCustomers.map(c => {
                 const desc1 = c.additionalCostDesc1 || c.additional_cost_desc1 || c.additionalcostdesc1 || c.additionalCostdesc1 || '';
@@ -2090,15 +2159,21 @@ app.get('/api/sync', async (req, res) => {
                 const add1 = c.additionalCost1 || c.additionalcost1 || c.additional_cost1 || '';
                 const add2 = c.additionalCost2 || c.additionalcost2 || c.additional_cost2 || '';
                 const snModem = c.sn_modem || c.snModem || c.serial_number || c.serialNumber || '';
+                const rawStatus = String(c.status || 'BELUM BAYAR').toUpperCase();
+                const custIdStr = c.id != null ? c.id.toString() : '';
+                let effectiveStatus = c.status || 'BELUM BAYAR';
+                if (rawStatus !== 'TERHAPUS' && !rawStatus.includes('ISOLIR')) {
+                    effectiveStatus = syncPaidMap.get(custIdStr) || 'BELUM BAYAR';
+                }
                 return {
                     ...c,
-                    id: (c.id != null ? c.id.toString() : ''),
+                    id: custIdStr,
                     name: (c.name != null ? String(c.name) : ''),
                     phone: (c.phone != null ? String(c.phone) : ''),
                     area: (c.area != null ? String(c.area) : ''),
                     username: (c.username != null ? String(c.username) : ''),
                     billingDate: (c.billingDate || c.billing_date || '1'),
-                    status: (c.status || 'BELUM BAYAR'),
+                    status: effectiveStatus,
                     price: (c.price != null ? String(c.price) : '0'),
                     discount: (c.discount != null ? String(c.discount) : '0'),
                     address: (c.address || c.alamat || ''),
@@ -2434,8 +2509,8 @@ app.get('/api/pembayaran', async (req, res) => {
                 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'
             ];
             const mName = monthNames[filter.targetMonth - 1];
-            query += ` AND ((LOWER(t.bulan) = ? AND (t.tahun = ? OR t.tahun IS NULL OR t.tahun = 0)) OR (MONTH(t.created_at) = ? AND YEAR(t.created_at) = ?))`;
-            params.push(mName, filter.targetYear, filter.targetMonth, filter.targetYear);
+            query += ` AND ((LOWER(TRIM(t.bulan)) LIKE ? AND (t.tahun = ? OR t.tahun IS NULL OR t.tahun = 0)) OR ((t.bulan IS NULL OR TRIM(t.bulan) = '') AND MONTH(t.created_at) = ? AND YEAR(t.created_at) = ?))`;
+            params.push(`%${mName}%`, filter.targetYear, filter.targetMonth, filter.targetYear);
         }
 
         query += ` ORDER BY t.created_at DESC`;
@@ -2603,6 +2678,26 @@ app.post('/api/customers/:id/header-bg', handleUploadMiddleware(invoiceMemoryUpl
     } catch (error) {
         console.error("Customer header bg upload error:", error);
         res.status(500).json({ error: "Gagal mengunggah background header: " + error.message });
+    }
+});
+
+// Delete Customer Header Background Image
+app.delete('/api/customers/:id/header-bg', async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (req.pool) {
+            await req.pool.query("ALTER TABLE customers ADD COLUMN header_bg_url TEXT").catch(() => {});
+            await req.pool.query("UPDATE customers SET header_bg_url = '' WHERE id = ?", [id]);
+        }
+        res.json({
+            status: "success",
+            message: "Foto background header pelanggan berhasil dihapus",
+            header_bg_url: "",
+            url: ""
+        });
+    } catch (error) {
+        console.error("Customer header bg delete error:", error);
+        res.status(500).json({ error: "Gagal menghapus background header: " + error.message });
     }
 });
 
@@ -3484,6 +3579,11 @@ app.put('/api/customers/:id', async (req, res) => {
             'UPDATE customers SET additional_cost_desc1 = ?, additional_cost_desc2 = ? WHERE id = ?',
             [additionalCostDesc1 || '', additionalCostDesc2 || '', req.params.id]
         ).catch(()=>{});
+        if (req.body.header_bg_url !== undefined || req.body.headerBgUrl !== undefined) {
+            const incomingHeaderBg = String(req.body.header_bg_url ?? req.body.headerBgUrl ?? '').trim();
+            await req.pool.query("ALTER TABLE customers ADD COLUMN header_bg_url TEXT").catch(() => {});
+            await req.pool.query("UPDATE customers SET header_bg_url = ? WHERE id = ?", [incomingHeaderBg, req.params.id]).catch(() => {});
+        }
 
         if (price) {
             const base = parseFloat(String(price).replace(/[^0-9]/g, '')) || 0;
@@ -6572,10 +6672,11 @@ cron.schedule('1 0 * * *', async () => {
             const tenantId = user.id;
             const pool = getTenantPool(dbName);
             try {
-                // Reset legacy summary tables at the beginning of each month (tanggal 1) so bookkeeping always starts from 0
+                // Reset legacy summary tables and customer payment statuses at the beginning of each month (tanggal 1) so bookkeeping and paid bills always start from 0
                 if (today.getDate() === 1) {
                     await pool.query('UPDATE pemasukan SET amount = 0').catch(() => {});
                     await pool.query('UPDATE pengeluaran SET amount = 0').catch(() => {});
+                    await pool.query('UPDATE customers SET status = "BELUM BAYAR" WHERE status LIKE "%LUNAS%" OR status LIKE "%SUDAH%"').catch(() => {});
                 }
                 // Ensure table exists
                 await pool.query(`CREATE TABLE IF NOT EXISTS tagihan_bulanan (
