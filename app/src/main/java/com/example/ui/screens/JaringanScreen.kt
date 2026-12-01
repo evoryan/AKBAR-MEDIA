@@ -74,7 +74,7 @@ fun JaringanScreen(onBack: () -> Unit) {
 
             areaList = rawAreas.filter { UserSession.isAreaIdAllowed(it.id) }
             odcList = rawOdc.filter { UserSession.isAreaNameAllowed(it.area) }
-            customerList = rawCustomers.filter { UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+            customerList = rawCustomers.filter { UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
             rasioList = rawRasio.filter { UserSession.isAreaNameAllowed(it.area) }
 
             odpList = rawOdp.filter { item ->

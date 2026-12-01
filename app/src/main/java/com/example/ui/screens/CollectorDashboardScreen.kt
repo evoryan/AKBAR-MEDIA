@@ -47,7 +47,8 @@ fun CollectorDashboardScreen(
     onNavigateToCustomers: () -> Unit = {},
     onNavigateToPembayaranByAdmin: () -> Unit = {},
     onNavigateToInfoTenant: () -> Unit = {},
-    onNavigateToManageSecrets: (String, String) -> Unit = { _, _ -> }
+    onNavigateToManageSecrets: (String, String) -> Unit = { _, _ -> },
+    onNavigateToQueue: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -207,7 +208,7 @@ fun CollectorDashboardScreen(
     // Customer computations for selected month & year
     val customers = remember(localPelangganList, currentUser) {
         localPelangganList.map { it.toCustomer() }
-            .filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+            .filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
     }
 
     // Filter allowed areas for the Collector
@@ -232,7 +233,7 @@ fun CollectorDashboardScreen(
 
     val areaAccessText = remember(currentUser, areaList) {
         val user = currentUser ?: return@remember "Loading..."
-        if (UserSession.isAddressAccessMode(user)) {
+        val baseScopeText = if (UserSession.isAddressAccessMode(user)) {
             val addrList = UserSession.parseAllowedAddresses(user.allowed_addresses)
             if (addrList.isEmpty()) "Semua Alamat" else "Alamat: ${addrList.joinToString(", ")}"
         } else if (user.role == UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
@@ -248,6 +249,13 @@ fun CollectorDashboardScreen(
                 names.joinToString(", ")
             }
         }
+        val pkgType = UserSession.normalizePackageType(user.package_type)
+        val pkgSuffix = when (pkgType) {
+            "reguler" -> " • Paket Reguler"
+            "dedicated" -> " • Paket Dedicated"
+            else -> ""
+        }
+        "$baseScopeText$pkgSuffix"
     }
 
     val monthTagihanByCustomer = remember(localTagihanList, selectedMonth, selectedYear) {
@@ -355,14 +363,15 @@ fun CollectorDashboardScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 3. DATA PPPOE DARI MIKROTIK
-            CollectorPppoeCard(
+            // 3. QUEUE PELANGGAN
+            CollectorQueueCard(
                 allowedAreas = allowedAreas,
-                onNavigateToManageSecrets = onNavigateToManageSecrets,
+                onNavigateToQueue = onNavigateToQueue,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 textMain = textMain,
-                textSecondary = textSecondary
+                textSecondary = textSecondary,
+                collectorColor = collectorPurple
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -818,15 +827,17 @@ private fun CollectorSystemAndTenantCard(
 }
 
 @Composable
-private fun CollectorPppoeCard(
+private fun CollectorQueueCard(
     allowedAreas: List<Area>,
-    onNavigateToManageSecrets: (String, String) -> Unit,
+    onNavigateToQueue: () -> Unit,
     cardBg: Color,
     cardBorder: Color,
     textMain: Color,
-    textSecondary: Color
+    textSecondary: Color,
+    collectorColor: Color
 ) {
     Card(
+        onClick = onNavigateToQueue,
         colors = CardDefaults.cardColors(containerColor = cardBg),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
@@ -839,89 +850,100 @@ private fun CollectorPppoeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF00E5FF).copy(alpha = 0.15f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Router,
-                            contentDescription = null,
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = "Queue Pelanggan",
                             tint = Color(0xFF00E5FF),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "DATA PPPOE DARI MIKROTIK",
-                            fontSize = 11.sp,
+                            text = "QUEUE PELANGGAN",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF00E5FF),
                             letterSpacing = 0.5.sp
                         )
                         Text(
-                            text = "Status Koneksi Pelanggan per Area Router",
-                            fontSize = 9.sp,
+                            text = "Kelola & Pantau Simple Queue Bandwidth Pelanggan",
+                            fontSize = 10.sp,
                             color = textSecondary
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF00E5FF).copy(alpha = 0.15f))
+                        .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Buka Queue",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF00E5FF)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = Color(0xFF00E5FF),
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (allowedAreas.isEmpty()) {
-                Box(
+            if (allowedAreas.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(cardBorder.copy(alpha = 0.3f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Tidak ada area Mikrotik yang terkonfigurasi untuk akun Anda",
-                        fontSize = 11.sp,
-                        color = textSecondary
-                    )
-                }
-            } else {
-                val pagerState = rememberPagerState(pageCount = { allowedAreas.size })
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxWidth()
-                ) { page ->
-                    val area = allowedAreas[page]
-                    CollectorPppoeAreaItem(
-                        area = area,
-                        onNavigateToManageSecrets = onNavigateToManageSecrets,
-                        cardBorder = cardBorder,
-                        textMain = textMain,
-                        textSecondary = textSecondary
-                    )
-                }
-
-                if (allowedAreas.size > 1) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        repeat(allowedAreas.size) { iteration ->
-                            val color = if (pagerState.currentPage == iteration) Color(0xFF00E5FF) else cardBorder
-                            val width = if (pagerState.currentPage == iteration) 16.dp else 6.dp
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 3.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                                    .size(width = width, height = 5.dp)
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Router,
+                            contentDescription = null,
+                            tint = collectorColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Router Terhubung: ${allowedAreas.joinToString(", ") { it.name }}",
+                            fontSize = 10.sp,
+                            color = textMain,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
+                    Text(
+                        text = "${allowedAreas.size} Area",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = collectorColor
+                    )
                 }
             }
         }

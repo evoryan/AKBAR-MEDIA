@@ -115,7 +115,10 @@ fun NocDashboardScreen(
     // Dynamic Area Access Text in header
     val areaAccessText = remember(currentUser, areaList) {
         val user = currentUser ?: return@remember "Loading..."
-        if (user.role == com.example.ui.data.UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
+        val baseScopeText = if (com.example.ui.data.UserSession.isAddressAccessMode(user)) {
+            val addrList = com.example.ui.data.UserSession.parseAllowedAddresses(user.allowed_addresses)
+            if (addrList.isEmpty()) "Semua Alamat" else "Alamat: ${addrList.joinToString(", ")}"
+        } else if (user.role == com.example.ui.data.UserRole.SUPER_ADMIN || user.area_id == "semua" || user.area_id == null) {
             "Semua Area"
         } else {
             val allowedIds = user.area_id?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
@@ -128,6 +131,13 @@ fun NocDashboardScreen(
                 names.joinToString(", ")
             }
         }
+        val pkgType = com.example.ui.data.UserSession.normalizePackageType(user.package_type)
+        val pkgSuffix = when (pkgType) {
+            "reguler" -> " • Paket Reguler"
+            "dedicated" -> " • Paket Dedicated"
+            else -> ""
+        }
+        "$baseScopeText$pkgSuffix"
     }
 
     // Realtime DateTime update (mengikuti waktu RTC)

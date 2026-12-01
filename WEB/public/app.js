@@ -5073,20 +5073,30 @@ function parseAdminAllowedAddresses(raw) {
 function formatAdminAccessBadge(a) {
     const roleUpper = (a.role || 'ADMIN').toUpperCase();
     const isAddrCollector = roleUpper === 'COLLECTOR' && String(a.access_type || '').toLowerCase() === 'address';
+    let scopeBadge = '';
     if (isAddrCollector) {
         const addrs = parseAdminAllowedAddresses(a.allowed_addresses);
         const label = addrs.length === 0 ? 'Semua Alamat' : addrs.join(', ');
-        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30" title="${radEscapeHtml(label)}">Alamat: ${radEscapeHtml(label.length > 42 ? label.slice(0, 42) + '...' : label)}</span>`;
+        scopeBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30" title="${radEscapeHtml(label)}">Alamat: ${radEscapeHtml(label.length > 42 ? label.slice(0, 42) + '...' : label)}</span>`;
+    } else {
+        const rawArea = String(a.area_id || 'semua').trim();
+        if (!rawArea || rawArea.toLowerCase() === 'semua') {
+            scopeBadge = `<span class="text-[11px] text-slate-400">Area: Semua</span>`;
+        } else {
+            const names = rawArea.split(',').map(id => {
+                const found = (areasList || []).find(ar => String(ar.id) === String(id).trim());
+                return found ? found.name : id.trim();
+            }).filter(Boolean).join(', ');
+            scopeBadge = `<span class="text-[11px] text-cyan-300" title="${radEscapeHtml(names)}">Area: ${radEscapeHtml(names.length > 42 ? names.slice(0, 42) + '...' : names)}</span>`;
+        }
     }
-    const rawArea = String(a.area_id || 'semua').trim();
-    if (!rawArea || rawArea.toLowerCase() === 'semua') {
-        return `<span class="text-[11px] text-slate-400">Area: Semua</span>`;
-    }
-    const names = rawArea.split(',').map(id => {
-        const found = (areasList || []).find(ar => String(ar.id) === String(id).trim());
-        return found ? found.name : id.trim();
-    }).filter(Boolean).join(', ');
-    return `<span class="text-[11px] text-cyan-300" title="${radEscapeHtml(names)}">Area: ${radEscapeHtml(names.length > 42 ? names.slice(0, 42) + '...' : names)}</span>`;
+    const pkgType = String(a.package_type || 'semua').toLowerCase();
+    const pkgBadge = pkgType === 'dedicated'
+        ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">Paket Dedicated</span>`
+        : (pkgType === 'reguler'
+            ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Paket Reguler</span>`
+            : `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700">Semua Paket</span>`);
+    return `<div class="flex flex-wrap items-center gap-1.5">${scopeBadge}${pkgBadge}</div>`;
 }
 
 function renderAdminsTable() {
@@ -5304,10 +5314,32 @@ function onAdminRoleChanged() {
     }
 }
 
+function setAdminPackageType(pkgType) {
+    const clean = (pkgType === 'reguler' || pkgType === 'dedicated') ? pkgType : 'semua';
+    const hidden = document.getElementById('adm-package-type');
+    if (hidden) hidden.value = clean;
+
+    const btnSemua = document.getElementById('adm-btn-pkg-semua');
+    const btnReguler = document.getElementById('adm-btn-pkg-reguler');
+    const btnDedicated = document.getElementById('adm-btn-pkg-dedicated');
+    const inactiveCls = 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200';
+
+    if (btnSemua) btnSemua.className = clean === 'semua'
+        ? 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition bg-cyan-500/15 border-cyan-500 text-cyan-300'
+        : inactiveCls;
+    if (btnReguler) btnReguler.className = clean === 'reguler'
+        ? 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition bg-emerald-500/15 border-emerald-500 text-emerald-300'
+        : inactiveCls;
+    if (btnDedicated) btnDedicated.className = clean === 'dedicated'
+        ? 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition bg-amber-500/15 border-amber-500 text-amber-300'
+        : inactiveCls;
+}
+
 function openAddAdminModal() {
     document.getElementById('form-admin').reset();
     document.getElementById('adm-id').value = '';
     document.getElementById('adm-access-type').value = 'area';
+    setAdminPackageType('semua');
     const titleEl = document.getElementById('modal-admin-title');
     if (titleEl) titleEl.innerHTML = `<i data-lucide="user-plus" class="w-5 h-5 text-emerald-400"></i> Tambah Akun Admin / Operator`;
     const pwdInput = document.getElementById('adm-password');
@@ -5363,6 +5395,7 @@ function openEditAdminModal(id) {
         ? 'address'
         : 'area';
     document.getElementById('adm-access-type').value = accessType;
+    setAdminPackageType(String(admin.package_type || 'semua').toLowerCase());
 
     renderAdminAreaCheckboxes();
     onAdminRoleChanged();
@@ -5377,6 +5410,7 @@ async function saveNewAdmin(e) {
     const editId = (document.getElementById('adm-id')?.value || '').trim();
     const role = document.getElementById('adm-role').value;
     const accessType = (role === 'COLLECTOR' && document.getElementById('adm-access-type')?.value === 'address') ? 'address' : 'area';
+    const packageType = document.getElementById('adm-package-type')?.value || 'semua';
     const areaIdStr = (adminModalSelectedAreas.length === 0 || adminModalSelectedAreas.includes('semua'))
         ? 'semua'
         : adminModalSelectedAreas.join(',');
@@ -5391,7 +5425,8 @@ async function saveNewAdmin(e) {
         role,
         area_id: areaIdStr,
         access_type: accessType,
-        allowed_addresses: allowedAddressesStr
+        allowed_addresses: allowedAddressesStr,
+        package_type: packageType
     };
 
     const isEdit = editId.length > 0;

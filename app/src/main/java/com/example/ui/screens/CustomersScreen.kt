@@ -84,10 +84,14 @@ fun CustomersScreen(
     }
 
     val currentUser by UserSession.currentUser.collectAsState()
+    val userPackagePrivilege = remember(currentUser) {
+        if (currentUser?.role == com.example.ui.data.UserRole.SUPER_ADMIN) "semua"
+        else UserSession.normalizePackageType(currentUser?.package_type)
+    }
 
     val customers = remember(localPelangganList, currentUser) {
         localPelangganList.map { it.toCustomer() }
-            .filter { UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+            .filter { UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
     }
 
     var isRefreshing by remember { mutableStateOf(false) }
@@ -228,7 +232,13 @@ fun CustomersScreen(
     
     val areas = listOf("Semua") + customers.map { it.area }.distinct().sorted()
     var selectedArea by remember { mutableStateOf("Semua") }
-    var selectedPackageTab by remember { mutableIntStateOf(0) } // 0 = Reguler, 1 = Dedicated
+    var selectedPackageTab by remember(userPackagePrivilege) {
+        mutableIntStateOf(if (userPackagePrivilege == "dedicated") 1 else 0)
+    } // 0 = Reguler, 1 = Dedicated
+    LaunchedEffect(userPackagePrivilege) {
+        if (userPackagePrivilege == "dedicated") selectedPackageTab = 1
+        else if (userPackagePrivilege == "reguler") selectedPackageTab = 0
+    }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
 
@@ -398,14 +408,23 @@ fun CustomersScreen(
                 }
             }
 
+            val allowedTabs = remember(userPackagePrivilege) {
+                when (userPackagePrivilege) {
+                    "reguler" -> listOf(0)
+                    "dedicated" -> listOf(1)
+                    else -> listOf(0, 1)
+                }
+            }
+            val selectedVisibleTabIndex = allowedTabs.indexOf(selectedPackageTab).coerceAtLeast(0)
+
             TabRow(
-                selectedTabIndex = selectedPackageTab,
+                selectedTabIndex = selectedVisibleTabIndex,
                 containerColor = cardBg,
                 contentColor = neonCyan,
                 indicator = { tabPositions ->
-                    if (selectedPackageTab < tabPositions.size) {
+                    if (selectedVisibleTabIndex < tabPositions.size) {
                         TabRowDefaults.SecondaryIndicator(
-                            Modifier.tabIndicatorOffset(tabPositions[selectedPackageTab]),
+                            Modifier.tabIndicatorOffset(tabPositions[selectedVisibleTabIndex]),
                             color = neonCyan
                         )
                     }
@@ -415,32 +434,36 @@ fun CustomersScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
             ) {
-                Tab(
-                    selected = selectedPackageTab == 0,
-                    onClick = { selectedPackageTab = 0 },
-                    modifier = Modifier.testTag("tab_customers_reguler"),
-                    text = {
-                        Text(
-                            text = "Reguler ($regulerCount)",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedPackageTab == 0) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selectedPackageTab == 0) neonCyan else textSecondary
-                        )
-                    }
-                )
-                Tab(
-                    selected = selectedPackageTab == 1,
-                    onClick = { selectedPackageTab = 1 },
-                    modifier = Modifier.testTag("tab_customers_dedicated"),
-                    text = {
-                        Text(
-                            text = "Dedicated ($dedicatedCount)",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedPackageTab == 1) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selectedPackageTab == 1) neonCyan else textSecondary
-                        )
-                    }
-                )
+                if (0 in allowedTabs) {
+                    Tab(
+                        selected = selectedPackageTab == 0,
+                        onClick = { selectedPackageTab = 0 },
+                        modifier = Modifier.testTag("tab_customers_reguler"),
+                        text = {
+                            Text(
+                                text = "Reguler ($regulerCount)",
+                                fontSize = 13.sp,
+                                fontWeight = if (selectedPackageTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedPackageTab == 0) neonCyan else textSecondary
+                            )
+                        }
+                    )
+                }
+                if (1 in allowedTabs) {
+                    Tab(
+                        selected = selectedPackageTab == 1,
+                        onClick = { selectedPackageTab = 1 },
+                        modifier = Modifier.testTag("tab_customers_dedicated"),
+                        text = {
+                            Text(
+                                text = "Dedicated ($dedicatedCount)",
+                                fontSize = 13.sp,
+                                fontWeight = if (selectedPackageTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedPackageTab == 1) neonCyan else textSecondary
+                            )
+                        }
+                    )
+                }
             }
 
             Box(

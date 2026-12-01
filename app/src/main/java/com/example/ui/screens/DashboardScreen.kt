@@ -412,7 +412,7 @@ fun DashboardScreen(
                                 val formatter = remember { java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("id-ID")) }
                                 val customers = remember(state.pelangganList) {
                                     state.pelangganList.map { it.toCustomer() }
-                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
                                 }
                                 val paidBillsAmount = remember(customers, state.tagihanList, selectedMonth, selectedYear) {
                                     calculateTotalPaidBills(customers, state.tagihanList, selectedMonth, selectedYear)
@@ -487,7 +487,7 @@ fun DashboardScreen(
                             is DashboardState.Success -> {
                                 val unpaidCount = remember(state.pelangganList, state.tagihanList, selectedMonth, selectedYear) {
                                     val filteredCustomers = state.pelangganList.map { it.toCustomer() }
-                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+                                        .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
                                     val monthTagihanByCustomer = state.tagihanList
                                         .filter { t -> isTagihanInMonthRecap(t, selectedMonth, selectedYear) }
                                         .groupBy { it.customer_id }

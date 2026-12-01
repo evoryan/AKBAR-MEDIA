@@ -102,7 +102,8 @@ fun AkbarMediaNavGraph() {
                     onNavigateToInfoTenant = { navController.navigate(InfoTenantRoute) },
                     onNavigateToManageSecrets = { areaId, filter ->
                         navController.navigate(ManageSecretsRoute(areaId = areaId, initialFilter = filter))
-                    }
+                    },
+                    onNavigateToQueue = { navController.navigate(QueueRoute) }
                 )
             }
 

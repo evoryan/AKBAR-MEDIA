@@ -292,7 +292,8 @@ fun SettingScreen(
                                             area_id = loginRes.area_id,
                                             avatar_url = loginRes.avatar_url,
                                             access_type = loginRes.access_type ?: "area",
-                                            allowed_addresses = loginRes.allowed_addresses
+                                            allowed_addresses = loginRes.allowed_addresses,
+                                            package_type = UserSession.normalizePackageType(loginRes.package_type)
                                         )
                                         UserSession.saveAccountToMultiList(context, newAcc)
                                         savedMultiAccounts = UserSession.getSavedAccounts(context)

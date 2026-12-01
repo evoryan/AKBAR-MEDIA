@@ -251,6 +251,9 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
 
         var areas by remember { mutableStateOf(globalAreas) }
         var selectedArea by remember(editItem) { mutableStateOf(editItem?.area_id ?: "semua") }
+        var selectedPackageType by remember(editItem) {
+            mutableStateOf(UserSession.normalizePackageType(editItem?.package_type))
+        }
 
         var selectedAccessType by remember(editItem) {
             mutableStateOf(
@@ -306,7 +309,7 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 480.dp)
+                        .heightIn(max = 520.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -379,6 +382,51 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
                                         }
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    // Filter Privilege Hak Akses Berdasarkan Tipe Paket (Dedicated / Reguler / Semua) untuk Admin, Teknisi, dan Kolektor
+                    Text(
+                        "Hak Akses Tipe Paket Pelanggan",
+                        color = textMain,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val packageOptions = listOf(
+                            Triple("semua", "Semua Paket", primaryBg),
+                            Triple("reguler", "Reguler", Color(0xFF00E676)),
+                            Triple("dedicated", "Dedicated", Color(0xFFFF9800))
+                        )
+                        packageOptions.forEach { (key, label, activeColor) ->
+                            val isSelected = selectedPackageType == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) activeColor.copy(alpha = 0.18f) else Color.Transparent)
+                                    .border(
+                                        1.5.dp,
+                                        if (isSelected) activeColor else cardBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { selectedPackageType = key }
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .testTag("admin_package_type_$key"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) activeColor else textSecondary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -758,6 +806,7 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
                         } else {
                             "semua"
                         }
+                        val normalizedPkgType = UserSession.normalizePackageType(selectedPackageType)
                         val adminMap = mapOf(
                             "name" to name.trim(),
                             "username" to username.trim(),
@@ -765,7 +814,8 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
                             "password" to password,
                             "area_id" to selectedArea,
                             "access_type" to effectiveAccessType,
-                            "allowed_addresses" to allowedAddressesPayload
+                            "allowed_addresses" to allowedAddressesPayload,
+                            "package_type" to normalizedPkgType
                         )
                         if (editItem == null) {
                             coroutineScope.launch {
@@ -789,7 +839,8 @@ fun DaftarAdminScreen(onBack: () -> Unit) {
                                             role = selectedRole,
                                             area_id = selectedArea,
                                             access_type = effectiveAccessType,
-                                            allowed_addresses = allowedAddressesPayload
+                                            allowed_addresses = allowedAddressesPayload,
+                                            package_type = normalizedPkgType
                                         )
                                     } catch (_: Exception) {}
                                 }

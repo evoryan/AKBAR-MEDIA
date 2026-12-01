@@ -497,9 +497,15 @@ fun BillingScreen(
     val localPelangganList by db.pelangganDao().getAllPelanggan().collectAsState(initial = emptyList())
     val localTagihanList by db.tagihanDao().getAllTagihan().collectAsState(initial = emptyList())
 
-    val customers = remember(localPelangganList) {
+    val currentUser by com.example.ui.data.UserSession.currentUser.collectAsState()
+    val userPackagePrivilege = remember(currentUser) {
+        if (currentUser?.role == com.example.ui.data.UserRole.SUPER_ADMIN) "semua"
+        else com.example.ui.data.UserSession.normalizePackageType(currentUser?.package_type)
+    }
+
+    val customers = remember(localPelangganList, currentUser) {
         localPelangganList.map { it.toCustomer() }
-            .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+            .filter { it.status != "TERHAPUS" && com.example.ui.data.UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
     }
 
     var showCancelDialog by remember { mutableStateOf(false) }
@@ -511,7 +517,21 @@ fun BillingScreen(
     var isProcessingBulkPay by remember { mutableStateOf(false) }
     var bulkProgressText by remember { mutableStateOf("") }
     
-    var selectedPackageFilter by remember { mutableStateOf("Semua") }
+    var selectedPackageFilter by remember(userPackagePrivilege) {
+        mutableStateOf(
+            when (userPackagePrivilege) {
+                "reguler" -> "Reguler"
+                "dedicated" -> "Dedicated"
+                else -> "Semua"
+            }
+        )
+    }
+    LaunchedEffect(userPackagePrivilege) {
+        when (userPackagePrivilege) {
+            "reguler" -> selectedPackageFilter = "Reguler"
+            "dedicated" -> selectedPackageFilter = "Dedicated"
+        }
+    }
     var showWaTemplateDialog by remember { mutableStateOf(false) }
     var customerForWaDialog by remember { mutableStateOf<Customer?>(null) }
     var selectedWaTemplate by remember { mutableStateOf<com.example.ui.data.WaTemplateItem?>(null) }
@@ -1335,7 +1355,13 @@ fun BillingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Paket:", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                val pkgTabs = listOf("Semua", "Reguler", "Dedicated")
+                val pkgTabs = remember(userPackagePrivilege) {
+                    when (userPackagePrivilege) {
+                        "reguler" -> listOf("Reguler")
+                        "dedicated" -> listOf("Dedicated")
+                        else -> listOf("Semua", "Reguler", "Dedicated")
+                    }
+                }
                 pkgTabs.forEach { pkgFilter ->
                     val isSelected = selectedPackageFilter == pkgFilter
                     FilterChip(

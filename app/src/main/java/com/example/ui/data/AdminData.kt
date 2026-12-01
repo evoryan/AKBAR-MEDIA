@@ -21,7 +21,8 @@ data class AdminUser(
     var area_id: String? = null,
     var avatar_url: String? = null,
     var access_type: String? = "area",
-    var allowed_addresses: String? = null
+    var allowed_addresses: String? = null,
+    var package_type: String? = "semua"
 )
 
 object UserSession {
@@ -141,6 +142,7 @@ object UserSession {
             putString("user_avatar_url", user.avatar_url)
             putString("user_access_type", user.access_type ?: "area")
             putString("user_allowed_addresses", user.allowed_addresses ?: "semua")
+            putString("user_package_type", normalizePackageType(user.package_type))
             apply()
         }
         
@@ -174,7 +176,8 @@ object UserSession {
                         area_id = obj.optString("area_id"),
                         avatar_url = obj.optString("avatar_url"),
                         access_type = obj.optString("access_type", "area").ifBlank { "area" },
-                        allowed_addresses = obj.optString("allowed_addresses", "semua")
+                        allowed_addresses = obj.optString("allowed_addresses", "semua"),
+                        package_type = normalizePackageType(obj.optString("package_type", "semua"))
                     )
                 )
             }
@@ -201,6 +204,7 @@ object UserSession {
                 put("avatar_url", u.avatar_url ?: "")
                 put("access_type", u.access_type ?: "area")
                 put("allowed_addresses", u.allowed_addresses ?: "semua")
+                put("package_type", normalizePackageType(u.package_type))
             }
             array.put(obj)
         }
@@ -225,6 +229,7 @@ object UserSession {
                 put("avatar_url", u.avatar_url ?: "")
                 put("access_type", u.access_type ?: "area")
                 put("allowed_addresses", u.allowed_addresses ?: "semua")
+                put("package_type", normalizePackageType(u.package_type))
             }
             array.put(obj)
         }
@@ -305,6 +310,7 @@ object UserSession {
         val avatarUrl = sharedPrefs.getString("user_avatar_url", null)
         val accessType = sharedPrefs.getString("user_access_type", "area") ?: "area"
         val allowedAddresses = sharedPrefs.getString("user_allowed_addresses", "semua")
+        val packageType = normalizePackageType(sharedPrefs.getString("user_package_type", "semua"))
         
         if (id != null && name != null && username != null && roleString != null) {
             val role = try {
@@ -322,7 +328,8 @@ object UserSession {
                 area_id = areaId,
                 avatar_url = avatarUrl,
                 access_type = accessType,
-                allowed_addresses = allowedAddresses
+                allowed_addresses = allowedAddresses,
+                package_type = packageType
             )
             
             // Sinkronkan kembali isolasi notifikasi per database tenant saat session aktif dimuat
@@ -434,9 +441,33 @@ object UserSession {
         return false
     }
 
-    fun isCustomerAllowed(areaName: String?, address: String?): Boolean {
+    fun normalizePackageType(raw: String?): String {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return when (clean) {
+            "dedicated" -> "dedicated"
+            "reguler", "regular" -> "reguler"
+            else -> "semua"
+        }
+    }
+
+    fun isDedicatedPackageName(packageName: String?): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        return pkg.contains("dedicated", ignoreCase = true) || pkg.contains("1:1")
+    }
+
+    fun isPackageTypeAllowed(packageName: String?, user: AdminUser? = currentUser.value): Boolean {
+        val u = user ?: return true
+        if (u.role == UserRole.SUPER_ADMIN) return true
+        val allowedPkgType = normalizePackageType(u.package_type)
+        if (allowedPkgType == "semua") return true
+        val isDedicated = isDedicatedPackageName(packageName)
+        return if (allowedPkgType == "dedicated") isDedicated else !isDedicated
+    }
+
+    fun isCustomerAllowed(areaName: String?, address: String?, packageName: String? = null): Boolean {
         val user = currentUser.value ?: return true
         if (user.role == UserRole.SUPER_ADMIN) return true
+        if (!isPackageTypeAllowed(packageName, user)) return false
         if (isAddressAccessMode(user)) {
             return isAddressAllowed(address, user)
         }

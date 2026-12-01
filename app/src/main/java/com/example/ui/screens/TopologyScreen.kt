@@ -268,7 +268,7 @@ fun TopologyScreen(
                         val pArea = odcList.find { it.id == odp.odcId }?.area
                         UserSession.isAreaNameAllowed(odp.area.ifBlank { pArea.orEmpty() })
                     }
-                    customerList = custJob.await().filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat) }
+                    customerList = custJob.await().filter { it.status != "TERHAPUS" && UserSession.isCustomerAllowed(it.area, it.address ?: it.alamat, it.packageName) }
 
                     val nextAcs = mutableMapOf<String, AcsDevice>()
                     acsJob.await().forEach { dev ->

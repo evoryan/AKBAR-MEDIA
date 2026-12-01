@@ -934,16 +934,39 @@ function isAddressMatched(customerAddress, allowedList) {
     return false;
 }
 
+function normalizePackageType(raw) {
+    const clean = String(raw || 'semua').trim().toLowerCase();
+    if (clean === 'reguler' || clean === 'regular') return 'reguler';
+    if (clean === 'dedicated') return 'dedicated';
+    return 'semua';
+}
+
+function isCustomerDedicatedPackage(customer) {
+    if (!customer) return false;
+    if (customer.is_dedicated === true || customer.is_dedicated === 1 || customer.isDedicated === true) return true;
+    const pkgName = String(customer.package_name || customer.packageName || customer.paket || '').trim().toLowerCase();
+    return pkgName.includes('dedicated') || pkgName.includes('1:1');
+}
+
+function isCustomerPackageTypeAllowed(customer, packageType) {
+    const norm = normalizePackageType(packageType);
+    if (norm === 'semua' || !customer) return true;
+    const isDed = isCustomerDedicatedPackage(customer);
+    if (norm === 'dedicated') return isDed;
+    if (norm === 'reguler') return !isDed;
+    return true;
+}
+
 async function getUserAccessScope(req) {
     const jwtUser = req.user || null;
     if (!jwtUser) {
-        return { role: 'SUPER_ADMIN', accessType: 'area', isAll: true, isCustomerAllowed: () => true };
+        return { role: 'SUPER_ADMIN', accessType: 'area', packageType: 'semua', isAll: true, isCustomerAllowed: () => true };
     }
     let dbUser = jwtUser;
     try {
         if (jwtUser.id) {
             const [rows] = await masterPool.query(
-                'SELECT id, role, area_id, access_type, allowed_addresses FROM users WHERE id = ? LIMIT 1',
+                'SELECT id, role, area_id, access_type, allowed_addresses, package_type FROM users WHERE id = ? LIMIT 1',
                 [jwtUser.id]
             );
             if (rows && rows.length > 0) {
@@ -954,18 +977,22 @@ async function getUserAccessScope(req) {
 
     const role = String(dbUser.role || 'ADMIN').toUpperCase();
     if (role === 'SUPER_ADMIN') {
-        return { role, accessType: 'area', isAll: true, isCustomerAllowed: () => true };
+        return { role, accessType: 'area', packageType: 'semua', isAll: true, isCustomerAllowed: () => true };
     }
 
     const accessType = normalizeAccessType(role, dbUser.access_type);
+    const packageType = normalizePackageType(dbUser.package_type);
+
     if (role === 'COLLECTOR' && accessType === 'address') {
         const parsed = parseAllowedAddresses(dbUser.allowed_addresses);
         return {
             role,
             accessType: 'address',
-            isAll: parsed.isAll,
+            packageType,
+            isAll: parsed.isAll && packageType === 'semua',
             allowedAddresses: parsed.list,
             isCustomerAllowed: (customer) => {
+                if (!isCustomerPackageTypeAllowed(customer, packageType)) return false;
                 if (parsed.isAll) return true;
                 const addr = customer ? (customer.address || customer.alamat || customer.customer_address || '') : '';
                 return isAddressMatched(addr, parsed.list);
@@ -996,9 +1023,11 @@ async function getUserAccessScope(req) {
     return {
         role,
         accessType: 'area',
-        isAll: isAllAreas,
+        packageType,
+        isAll: isAllAreas && packageType === 'semua',
         allowedAreaTokens: areaTokens,
         isCustomerAllowed: (customer) => {
+            if (!isCustomerPackageTypeAllowed(customer, packageType)) return false;
             if (isAllAreas) return true;
             const cArea = String((customer && (customer.customer_area || customer.area)) || '').trim().toLowerCase();
             if (!cArea) return true;
@@ -1013,6 +1042,7 @@ async function updateSchema() {
         await masterPool.query(`ALTER TABLE users ADD COLUMN is_demo TINYINT(1) DEFAULT 0`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN area_id VARCHAR(100) DEFAULT 'semua'`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN access_type VARCHAR(20) DEFAULT 'area'`).catch(e=>{});
+        await masterPool.query(`ALTER TABLE users ADD COLUMN package_type VARCHAR(20) DEFAULT 'semua'`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN allowed_addresses TEXT DEFAULT NULL`).catch(e=>{});
         await masterPool.query(`ALTER TABLE users ADD COLUMN avatar_url TEXT`).catch(e=>{});
         await masterPool.query(`CREATE TABLE IF NOT EXISTS pembukuan (
@@ -1814,6 +1844,7 @@ app.post('/api/login', async (req, res) => {
             userWithoutPassword.id = userWithoutPassword.id.toString();
             userWithoutPassword.access_type = normalizeAccessType(user.role, user.access_type);
             userWithoutPassword.allowed_addresses = user.allowed_addresses || 'semua';
+            userWithoutPassword.package_type = normalizePackageType(user.package_type);
             
             // Assuming the users table in master db has a 'db_name' column
             const db_name = user.db_name || 'app_db';
@@ -1826,7 +1857,8 @@ app.post('/api/login', async (req, res) => {
                     role: user.role,
                     db_name: db_name,
                     is_demo: is_demo,
-                    access_type: userWithoutPassword.access_type
+                    access_type: userWithoutPassword.access_type,
+                    package_type: userWithoutPassword.package_type
                 }, 
                 JWT_SECRET, 
                 { expiresIn: '365d' }
@@ -3158,14 +3190,15 @@ app.get('/api/admins', async (req, res) => {
     try {
         const db_name = req.user ? req.user.db_name : 'app_db';
         const [rows] = await masterPool.query(
-            'SELECT id, name, username, role, area_id, access_type, allowed_addresses FROM users WHERE db_name = ?',
+            'SELECT id, name, username, role, area_id, access_type, allowed_addresses, package_type FROM users WHERE db_name = ?',
             [db_name]
         );
         const admins = rows.map(r => ({
             ...r,
             id: r.id.toString(),
             access_type: normalizeAccessType(r.role, r.access_type),
-            allowed_addresses: r.allowed_addresses || 'semua'
+            allowed_addresses: r.allowed_addresses || 'semua',
+            package_type: normalizePackageType(r.package_type)
         }));
         res.json(admins);
     } catch (error) {
@@ -5409,13 +5442,14 @@ app.put('/api/admins/:id', async (req, res) => {
         if (callerRole !== 'SUPER_ADMIN' && callerRole !== 'ADMIN') {
             return res.status(403).json({ error: "Akses ditolak: hanya Admin yang dapat mengubah akun." });
         }
-        const { name, username, role, password, area_id, access_type, allowed_addresses } = req.body;
+        const { name, username, role, password, area_id, access_type, allowed_addresses, package_type } = req.body;
         const db_name = req.user ? req.user.db_name : 'app_db';
         const targetRole = String(role || 'ADMIN').toUpperCase();
         const normalizedAccessType = normalizeAccessType(targetRole, access_type);
         const normalizedAddresses = normalizedAccessType === 'address'
             ? normalizeAllowedAddressesForStorage(allowed_addresses)
             : 'semua';
+        const normalizedPackageType = normalizePackageType(package_type);
 
         // Check if username is already taken by someone else
         const [existing] = await masterPool.query('SELECT id FROM users WHERE username = ? AND id != ?', [username, req.params.id]);
@@ -5425,19 +5459,20 @@ app.put('/api/admins/:id', async (req, res) => {
         
         if (password) {
             await masterPool.query(
-                'UPDATE users SET name = ?, username = ?, role = ?, password = ?, area_id = ?, access_type = ?, allowed_addresses = ? WHERE id = ? AND db_name = ?',
-                [name, username, targetRole, password, area_id || 'semua', normalizedAccessType, normalizedAddresses, req.params.id, db_name]
+                'UPDATE users SET name = ?, username = ?, role = ?, password = ?, area_id = ?, access_type = ?, allowed_addresses = ?, package_type = ? WHERE id = ? AND db_name = ?',
+                [name, username, targetRole, password, area_id || 'semua', normalizedAccessType, normalizedAddresses, normalizedPackageType, req.params.id, db_name]
             );
         } else {
             await masterPool.query(
-                'UPDATE users SET name = ?, username = ?, role = ?, area_id = ?, access_type = ?, allowed_addresses = ? WHERE id = ? AND db_name = ?',
-                [name, username, targetRole, area_id || 'semua', normalizedAccessType, normalizedAddresses, req.params.id, db_name]
+                'UPDATE users SET name = ?, username = ?, role = ?, area_id = ?, access_type = ?, allowed_addresses = ?, package_type = ? WHERE id = ? AND db_name = ?',
+                [name, username, targetRole, area_id || 'semua', normalizedAccessType, normalizedAddresses, normalizedPackageType, req.params.id, db_name]
             );
         }
         res.json({
             message: "Admin diperbarui",
             access_type: normalizedAccessType,
-            allowed_addresses: normalizedAddresses
+            allowed_addresses: normalizedAddresses,
+            package_type: normalizedPackageType
         });
     } catch (error) {
         console.error("API Error:", error.message); res.status(500).json({ error: (error && error.message) ? error.message : "Terjadi kesalahan" });
@@ -5449,13 +5484,14 @@ app.post('/api/admins', async (req, res) => {
         if (callerRole !== 'SUPER_ADMIN' && callerRole !== 'ADMIN') {
             return res.status(403).json({ error: "Akses ditolak: hanya Admin yang dapat menambahkan akun." });
         }
-        const { name, username, role, password, area_id, access_type, allowed_addresses } = req.body;
+        const { name, username, role, password, area_id, access_type, allowed_addresses, package_type } = req.body;
         const db_name = req.user ? req.user.db_name : 'app_db';
         const targetRole = String(role || 'ADMIN').toUpperCase();
         const normalizedAccessType = normalizeAccessType(targetRole, access_type);
         const normalizedAddresses = normalizedAccessType === 'address'
             ? normalizeAllowedAddressesForStorage(allowed_addresses)
             : 'semua';
+        const normalizedPackageType = normalizePackageType(package_type);
 
         if (isDemoTenant(req)) {
             if (targetRole === 'ADMIN' || targetRole === 'SUPER_ADMIN') {
@@ -5477,14 +5513,15 @@ app.post('/api/admins', async (req, res) => {
         }
 
         const [result] = await masterPool.query(
-            'INSERT INTO users (name, username, role, password, db_name, area_id, access_type, allowed_addresses) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [name, username, targetRole, password || '', db_name, area_id || 'semua', normalizedAccessType, normalizedAddresses]
+            'INSERT INTO users (name, username, role, password, db_name, area_id, access_type, allowed_addresses, package_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [name, username, targetRole, password || '', db_name, area_id || 'semua', normalizedAccessType, normalizedAddresses, normalizedPackageType]
         );
         res.json({
             message: "Admin ditambahkan",
             id: result.insertId.toString(),
             access_type: normalizedAccessType,
-            allowed_addresses: normalizedAddresses
+            allowed_addresses: normalizedAddresses,
+            package_type: normalizedPackageType
         });
     } catch (error) {
         console.error("API Error:", error.message); res.status(500).json({ error: (error && error.message) ? error.message : "Terjadi kesalahan" });
