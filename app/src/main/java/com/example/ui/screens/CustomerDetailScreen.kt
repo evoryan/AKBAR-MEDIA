@@ -93,6 +93,7 @@ fun CustomerDetailScreen(
     
     var customer by remember { mutableStateOf<Customer?>(null) }
     var odpItem by remember { mutableStateOf<OdpItem?>(null) }
+    var isRasioOdp by remember { mutableStateOf(false) }
     var mikrotikStatus by remember { mutableStateOf<String>("-") }
     var mikrotikUptime by remember { mutableStateOf<String>("") }
     var matchedQueue by remember { mutableStateOf<MikrotikQueue?>(null) }
@@ -242,7 +243,12 @@ fun CustomerDetailScreen(
                     try {
                         if (!activeCust.odpId.isNullOrEmpty()) {
                             val odps = ApiClient.apiService.getOdpList()
-                            odpItem = odps.find { it.id.toString() == activeCust.odpId }
+                            val foundOdp = odps.find { it.id.toString() == activeCust.odpId }
+                            odpItem = foundOdp
+                            if (foundOdp != null) {
+                                val rasios = runCatching { ApiClient.apiService.getRasioList() }.getOrDefault(emptyList())
+                                isRasioOdp = com.example.ui.data.isRasioMirrorOdp(foundOdp, rasios)
+                            }
                         }
                     } catch(e: Exception) {}
                 }
@@ -969,7 +975,7 @@ fun CustomerDetailScreen(
                             
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column {
-                                    Text("ODP", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(if (isRasioOdp) "Rasio (2 Port: A & B)" else "ODP", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                     Text("Nama: ${odpItem?.name ?: "-"}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
                                     Text("Port: ${customer?.odpPort?.takeIf { it.isNotBlank() } ?: "-"}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
                                 }

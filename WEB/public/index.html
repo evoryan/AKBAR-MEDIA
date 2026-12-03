@@ -715,6 +715,9 @@
                                 <button onclick="openSetoranModal()" class="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 rounded-xl text-xs font-semibold transition shadow-md">
                                     <i data-lucide="arrow-down-left" class="w-4 h-4"></i> Catat Setoran Admin
                                 </button>
+                                <button onclick="exportMutasiPembukuanToExcel()" class="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-700 text-white px-3.5 py-2 rounded-xl text-xs font-semibold transition shadow-md">
+                                    <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Mutasi (.XLS)
+                                </button>
                             </div>
                         </div>
 
@@ -3260,8 +3263,8 @@
                     </div>
                     <!-- Port ODP -->
                     <div class="flex flex-col gap-1.5">
-                        <label class="text-xs font-semibold text-slate-400">PORT ODP</label>
-                        <input type="text" id="cust-odpPort" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Nomor Port (contoh: 1)">
+                        <label class="text-xs font-semibold text-slate-400">PORT ODP / RASIO</label>
+                        <input type="text" id="cust-odpPort" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: 1 atau A / B (untuk Rasio)">
                     </div>
                 </div>
 
@@ -3769,11 +3772,11 @@
                 <div id="fields-rasio" class="hidden flex flex-col gap-4">
                     <div class="flex flex-col gap-1.5">
                         <label class="text-xs font-semibold text-slate-400">KAPASITAS PORT OUT</label>
-                        <input type="number" id="net-rasio-ports" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="2, 4, 8">
+                        <input type="text" id="net-rasio-ports" value="2 Port (A & B)" readonly class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-emerald-400 font-semibold cursor-not-allowed">
                     </div>
                     <div class="flex flex-col gap-1.5">
                         <label class="text-xs font-semibold text-slate-400">UKURAN RASIO SPLITTER</label>
-                        <input type="text" id="net-rasio-size" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: 1:2, 1:4, 1:8">
+                        <input type="text" id="net-rasio-size" class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-sm text-slate-200" placeholder="Contoh: 01:99, 10:90, 50:50">
                     </div>
                     <div class="flex flex-col gap-1.5">
                         <label class="text-xs font-semibold text-slate-400">UPLINK INPUT JALUR</label>

@@ -265,10 +265,12 @@ fun OdpScreen(onBack: () -> Unit) {
                                 Column {
                                     Text(item.name, color = textMain, fontWeight = FontWeight.Medium, fontSize = 16.sp)
                                     Spacer(modifier = Modifier.height(4.dp))
+                                    val isRasioMirror = com.example.ui.data.isRasioMirrorOdp(item, rasioList)
                                     val parentLabel = if (item.odcId.startsWith("-") && !item.odcId.removePrefix("-").startsWith("100000")) "RASIO" else if (item.odcId.startsWith("-")) "ODP" else "ODC"
+                                    val portLabel = if (isRasioMirror) "2 (A & B)" else "${item.portCount}"
                                     Text("$parentLabel: ${odc?.name ?: "Unknown"} | Area: ${displayArea.takeIf { it.isNotEmpty() } ?: "-"}", color = textSecondary, fontSize = 14.sp)
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text("Port: ${item.portCount} | Input: ${item.portInput}", color = primaryBg, fontSize = 14.sp)
+                                    Text("Port: $portLabel | Input: ${item.portInput}", color = primaryBg, fontSize = 14.sp)
                                 }
                             }
                             Row {
@@ -306,9 +308,10 @@ fun OdpScreen(onBack: () -> Unit) {
     }
 
     if (showDialog) {
+        val isEditingRasioMirror = editItem != null && com.example.ui.data.isRasioMirrorOdp(editItem!!, rasioList)
         var name by remember(editItem) { mutableStateOf(editItem?.name ?: "") }
         var area by remember(editItem) { mutableStateOf(editItem?.area ?: "") }
-        var portCount by remember(editItem) { mutableStateOf(editItem?.portCount?.toString() ?: "") }
+        var portCount by remember(editItem) { mutableStateOf(if (isEditingRasioMirror) "2" else editItem?.portCount?.toString() ?: "") }
         var portInput by remember(editItem) { mutableStateOf(editItem?.portInput ?: "") }
         var redamanIn by remember(editItem) { mutableStateOf(editItem?.redamanIn ?: "") }
         var redamanOut by remember(editItem) { mutableStateOf(editItem?.redamanOut ?: "") }
@@ -448,25 +451,33 @@ fun OdpScreen(onBack: () -> Unit) {
                     
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = portOptions.find { it.second == portCount }?.first ?: portCount,
+                            value = if (isEditingRasioMirror) "2 Port (A & B)" else (portOptions.find { it.second == portCount }?.first ?: portCount),
                             onValueChange = { },
                             readOnly = true,
+                            enabled = !isEditingRasioMirror,
                             label = { Text("Jumlah Port") },
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = primaryBg,
                                 unfocusedBorderColor = cardBorder,
                                 focusedTextColor = textMain,
-                                unfocusedTextColor = textMain
+                                unfocusedTextColor = textMain,
+                                disabledBorderColor = cardBorder,
+                                disabledTextColor = primaryBg,
+                                disabledLabelColor = textSecondary
                             ),
                             trailingIcon = {
-                                IconButton(onClick = { portCountExpanded = !portCountExpanded }) {
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = "Pilih Jumlah Port")
+                                if (!isEditingRasioMirror) {
+                                    IconButton(onClick = { portCountExpanded = !portCountExpanded }) {
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Pilih Jumlah Port")
+                                    }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth().clickable { portCountExpanded = true }
+                            modifier = Modifier.fillMaxWidth().let {
+                                if (isEditingRasioMirror) it else it.clickable { portCountExpanded = true }
+                            }
                         )
                         DropdownMenu(
-                            expanded = portCountExpanded,
+                            expanded = portCountExpanded && !isEditingRasioMirror,
                             onDismissRequest = { portCountExpanded = false },
                             modifier = Modifier.background(cardBg).fillMaxWidth(0.9f)
                         ) {
@@ -598,7 +609,7 @@ fun OdpScreen(onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val port = portCount.toIntOrNull() ?: 0
+                    val port = if (isEditingRasioMirror) 2 else (portCount.toIntOrNull() ?: 0)
                     if (selectedOdc == "0" || selectedOdc.isEmpty()) {
                         Toast.makeText(context, "Silakan pilih ODC terlebih dahulu", Toast.LENGTH_SHORT).show()
                         return@TextButton

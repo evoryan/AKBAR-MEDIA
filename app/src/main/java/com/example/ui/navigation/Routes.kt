@@ -77,6 +77,12 @@ data class SemuaPembukuanRoute(val initialType: String = "")
 object RangkumanRoute
 
 @Serializable
+data class MutasiPembukuanRoute(
+    val initialMonth: String = "",
+    val initialYear: String = ""
+)
+
+@Serializable
 object StockBarangRoute
 
 @Serializable

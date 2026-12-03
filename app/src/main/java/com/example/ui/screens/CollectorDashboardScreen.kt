@@ -630,13 +630,16 @@ private fun CollectorSystemAndTenantCard(
     Card(
         onClick = onNavigateToInfoTenant,
         colors = CardDefaults.cardColors(containerColor = cardBg),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, collectorColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .border(1.dp, collectorColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header Row
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Compact Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -648,7 +651,7 @@ private fun CollectorSystemAndTenantCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .background(collectorColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
@@ -657,22 +660,24 @@ private fun CollectorSystemAndTenantCard(
                             imageVector = Icons.Default.Campaign,
                             contentDescription = "Info Tenant",
                             tint = collectorColor,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val companyTitle = if (companyName.isNotBlank() && companyName != "Akbar Media") companyName else "Akbar Media"
                     Column {
                         Text(
                             text = "INFO SISTEM & TENANT",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = collectorColor,
-                            letterSpacing = 0.5.sp
+                            letterSpacing = 0.4.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        val companyTitle = if (companyName.isNotBlank() && companyName != "Akbar Media") companyName else "Akbar Media"
                         Text(
-                            text = "$companyTitle • DB: ${currentUser?.db_name ?: "tenant_default"}",
-                            fontSize = 10.sp,
+                            text = "$companyTitle • ${currentUser?.db_name ?: "tenant_default"}",
+                            fontSize = 9.sp,
                             color = textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -680,19 +685,20 @@ private fun CollectorSystemAndTenantCard(
                     }
                 }
 
+                Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .background(collectorColor.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
                         .border(1.dp, collectorColor.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     val totalCount = globalAnnouncements.size + tenantInfos.size
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = if (totalCount > 0) "$totalCount Pengumuman" else "Detail",
+                            text = if (totalCount > 0) "$totalCount Info" else "Detail",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = collectorColor
@@ -701,126 +707,70 @@ private fun CollectorSystemAndTenantCard(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = null,
                             tint = collectorColor,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Body: Active tenant announcements made by Super Admin
-            if (globalAnnouncements.isNotEmpty() || tenantInfos.isNotEmpty()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // PEMBERITAHUAN GLOBAL DARI MASTER AKBAR2026 (FONT WARNA KHUSUS)
-                    globalAnnouncements.forEach { broadcast ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(androidx.compose.ui.graphics.Color(0xFF78350F).copy(alpha = 0.25f))
-                                .border(1.dp, androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 4.dp)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(androidx.compose.ui.graphics.Color(0xFFF59E0B))
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "[PUSAT] ${broadcast.message}",
-                                    fontSize = 11.sp,
-                                    color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
-                                        androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309),
-                                    lineHeight = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${broadcast.title.ifBlank { "PENGUMUMAN PUSAT" }} (${broadcast.priority}) • Master Admin ${broadcast.author.ifBlank { "akbar2026" }}",
-                                    fontSize = 9.sp,
-                                    color = androidx.compose.ui.graphics.Color(0xFFFCD34D),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    tenantInfos.take(3).forEach { info ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(cardBorder.copy(alpha = 0.35f))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 4.dp)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(collectorColor)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = info,
-                                    fontSize = 11.sp,
-                                    color = textMain,
-                                    lineHeight = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "Dibuat oleh: Super Admin",
-                                    fontSize = 9.sp,
-                                    color = collectorColor.copy(alpha = 0.9f),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (tenantInfos.size > 3) {
-                        Text(
-                            text = "+${tenantInfos.size - 3} informasi lainnya (ketuk untuk kelola/baca)",
-                            fontSize = 9.sp,
-                            color = textSecondary,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 4.dp, top = 2.dp)
-                        )
-                    }
-                }
-            } else {
-                Box(
+            if (globalAnnouncements.isNotEmpty()) {
+                val broadcast = globalAnnouncements.first()
+                val extraGlobal = if (globalAnnouncements.size > 1) " (+${globalAnnouncements.size - 1})" else ""
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(cardBorder.copy(alpha = 0.25f))
-                        .padding(vertical = 10.dp, horizontal = 10.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(androidx.compose.ui.graphics.Color(0xFF78350F).copy(alpha = 0.25f))
+                        .border(1.dp, androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Belum ada informasi tenant dari Super Admin. Sistem beroperasi normal.",
-                            fontSize = 10.sp,
-                            color = textSecondary
-                        )
-                    }
+                    Text(
+                        text = "[PUSAT] ${broadcast.message}$extraGlobal",
+                        fontSize = 10.sp,
+                        color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f)
+                            androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+
+            if (tenantInfos.isNotEmpty()) {
+                val extraTenant = if (tenantInfos.size > 1) " (+${tenantInfos.size - 1})" else ""
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(cardBorder.copy(alpha = 0.28f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(collectorColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${tenantInfos.first()}$extraTenant",
+                        fontSize = 10.sp,
+                        color = textMain,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (globalAnnouncements.isEmpty()) {
+                Text(
+                    text = "• Belum ada info tenant. Sistem beroperasi normal.",
+                    fontSize = 10.sp,
+                    color = textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

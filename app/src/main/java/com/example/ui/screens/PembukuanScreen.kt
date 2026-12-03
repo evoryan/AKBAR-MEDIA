@@ -43,10 +43,19 @@ import java.util.Locale
 import java.text.SimpleDateFormat
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import androidx.compose.ui.platform.testTag
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNavigateToUangDiAdmin: () -> Unit, onNavigateToPembayaranByAdmin: () -> Unit, onNavigateToSemuaPembukuan: (String) -> Unit, onNavigateToRangkuman: () -> Unit) {
+fun PembukuanScreen(
+    onNavigateToBilling: (Int) -> Unit,
+    onBack: () -> Unit,
+    onNavigateToUangDiAdmin: () -> Unit,
+    onNavigateToPembayaranByAdmin: () -> Unit,
+    onNavigateToSemuaPembukuan: (String) -> Unit,
+    onNavigateToRangkuman: () -> Unit,
+    onNavigateToMutasiPembukuan: (String, String) -> Unit = { _, _ -> }
+) {
     val bgMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF0A0A0A) else androidx.compose.ui.graphics.Color(0xFFF1F5F9)
     val headerBg = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF1F0216) else androidx.compose.ui.graphics.Color(0xFFE2E8F0)
     val textMain = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF0F172A)
@@ -525,6 +534,19 @@ fun PembukuanScreen(onNavigateToBilling: (Int) -> Unit, onBack: () -> Unit, onNa
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        MenuLainItem(
+                            icon = Icons.Default.TableView,
+                            title = "Mutasi Pembukuan",
+                            tint = Color(0xFF00E5FF),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_mutasi_pembukuan"),
+                            onClick = { onNavigateToMutasiPembukuan(selectedMonth, selectedYear) }
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

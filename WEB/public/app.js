@@ -3157,6 +3157,15 @@ function renderOdcTable() {
     if (window.lucide) lucide.createIcons();
 }
 
+function isRasioMirrorOdpWeb(odp) {
+    if (!odp) return false;
+    const cleanName = String(odp.name || '').trim().toLowerCase();
+    if (!cleanName) return false;
+    if ((rasioList || []).some(r => String(r.name || '').trim().toLowerCase() === cleanName)) return true;
+    const cleanInput = String(odp.portInput || odp.input_odc || '').trim().toLowerCase();
+    return Boolean(cleanInput && cleanInput === cleanName);
+}
+
 function renderOdpTable() {
     const thead = document.getElementById('infra-table-head');
     const tbody = document.getElementById('infra-table-body');
@@ -3177,19 +3186,23 @@ function renderOdpTable() {
         return;
     }
 
-    tbody.innerHTML = odpList.map(item => `
+    tbody.innerHTML = odpList.map(item => {
+        const isMirror = isRasioMirrorOdpWeb(item);
+        const portText = isMirror ? '2 Port (A & B)' : `${item.portCount || item.ports || 8} Port`;
+        return `
         <tr class="hover:bg-slate-800/40">
             <td class="px-6 py-4 font-bold text-white">${item.name}</td>
-            <td class="px-6 py-4 text-indigo-400">${item.input_odc || '-'}</td>
-            <td class="px-6 py-4 text-slate-300">${item.ports || 8} Port</td>
-            <td class="px-6 py-4 text-xs font-mono text-slate-400">${item.lat || '-'}${item.lng ? ', ' + item.lng : ''}</td>
+            <td class="px-6 py-4 text-indigo-400">${item.portInput || item.input_odc || '-'}</td>
+            <td class="px-6 py-4 text-slate-300">${portText}</td>
+            <td class="px-6 py-4 text-xs font-mono text-slate-400">${item.latitude || item.lat || '-'}${(item.longitude || item.lng) ? ', ' + (item.longitude || item.lng) : ''}</td>
             <td class="px-6 py-4 text-right">
                 <button onclick="deleteNetworkNode('ODP', ${item.id})" class="p-1.5 bg-slate-800 hover:bg-rose-900/40 text-rose-400 rounded-xl transition">
                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                 </button>
             </td>
         </tr>
-    `).join('');
+    `;
+    }).join('');
 
     if (window.lucide) lucide.createIcons();
 }
@@ -3203,23 +3216,25 @@ function renderRasioTable() {
         <tr>
             <th class="px-6 py-4">Nama Rasio</th>
             <th class="px-6 py-4">Ukuran Rasio Splitter</th>
+            <th class="px-6 py-4">Kapasitas Port</th>
             <th class="px-6 py-4">Redaman In</th>
-            <th class="px-6 py-4">Redaman Out</th>
+            <th class="px-6 py-4">Redaman Out (A / B)</th>
             <th class="px-6 py-4 text-right">Aksi</th>
         </tr>
     `;
 
     if (rasioList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Belum ada data Rasio Redaman.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">Belum ada data Rasio Redaman.</td></tr>`;
         return;
     }
 
     tbody.innerHTML = rasioList.map(item => `
         <tr class="hover:bg-slate-800/40">
             <td class="px-6 py-4 font-bold text-white">${item.name}</td>
-            <td class="px-6 py-4 text-emerald-400 font-mono">${item.rasio_size || '-'}</td>
+            <td class="px-6 py-4 text-emerald-400 font-mono">${item.size || item.rasio_size || '-'}</td>
+            <td class="px-6 py-4 text-amber-400 font-semibold">2 Port (A &amp; B)</td>
             <td class="px-6 py-4 text-slate-300 font-mono">${item.redaman_in || '-'} dBm</td>
-            <td class="px-6 py-4 text-blue-400 font-mono">${item.redaman_out || '-'} dBm</td>
+            <td class="px-6 py-4 text-blue-400 font-mono">${item.redaman_out_a || item.redaman_out || '-'} / ${item.redaman_out_b || '-'} dBm</td>
             <td class="px-6 py-4 text-right">
                 <button onclick="deleteNetworkNode('Rasio', ${item.id})" class="p-1.5 bg-slate-800 hover:bg-rose-900/40 text-rose-400 rounded-xl transition">
                     <i data-lucide="trash-2" class="w-4 h-4"></i>
@@ -3240,6 +3255,8 @@ function openAddNodeModal(type) {
     document.getElementById('fields-odc').classList.toggle('hidden', type !== 'ODC');
     document.getElementById('fields-odp').classList.toggle('hidden', type !== 'ODP');
     document.getElementById('fields-rasio').classList.toggle('hidden', type !== 'Rasio');
+    const rasioPortEl = document.getElementById('net-rasio-ports');
+    if (rasioPortEl) rasioPortEl.value = '2 Port (A & B)';
 
     openModal('modal-network-node');
 }
@@ -3266,9 +3283,16 @@ async function saveNetworkNode(e) {
         payload.lng = document.getElementById('net-odp-lng').value.trim();
     } else if (type === 'Rasio') {
         endpoint = '/api/rasio';
-        payload.ports = document.getElementById('net-rasio-ports').value;
-        payload.rasio_size = document.getElementById('net-rasio-size').value.trim();
-        payload.input_jalur = document.getElementById('net-rasio-input').value.trim();
+        payload.ports = 2;
+        payload.portCount = 2;
+        const sizeVal = document.getElementById('net-rasio-size').value.trim();
+        const inputVal = document.getElementById('net-rasio-input').value.trim();
+        payload.size = sizeVal;
+        payload.rasio_size = sizeVal;
+        payload.port_input = inputVal;
+        payload.input_jalur = inputVal;
+        payload.redaman_out_a = redamanOut;
+        payload.redaman_out_b = redamanOut;
     }
 
     showLoading(true, `Menyimpan ${type}...`);
@@ -3646,6 +3670,112 @@ function calculateFinanceSummaries() {
 
     const onlineEl = document.getElementById('fin-transaksi-online');
     if (onlineEl) onlineEl.innerText = formatRupiah(totalOnline);
+}
+
+function exportMutasiPembukuanToExcel() {
+    if (typeof XLSX === 'undefined') {
+        showToast('Pustaka Excel (SheetJS) belum dimuat. Silakan muat ulang halaman.', 'error');
+        return;
+    }
+
+    const searchInput = document.getElementById('fin-search-input');
+    const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
+
+    let list = (financeList || []).filter(f => {
+        const typeClean = (f.type || '').toLowerCase();
+        if (currentKeuanganFilter === 'pemasukan') return typeClean === 'pemasukan';
+        if (currentKeuanganFilter === 'pengeluaran') return typeClean === 'pengeluaran';
+        if (currentKeuanganFilter === 'has_invoice') return !!(f.image_url || f.invoice_url);
+        return true;
+    });
+
+    if (query) {
+        list = list.filter(f => {
+            const desc = (f.description || f.keterangan || '').toLowerCase();
+            const adm = (f.admin_name || f.admin || '').toLowerCase();
+            const cat = (f.category || '').toLowerCase();
+            return desc.includes(query) || adm.includes(query) || cat.includes(query);
+        });
+    }
+
+    if (list.length === 0) {
+        showToast('Tidak ada data mutasi pembukuan untuk diekspor!', 'warning');
+        return;
+    }
+
+    const sortedAsc = [...list].sort((a, b) => {
+        const ta = new Date(String(a.created_at || a.date || '').replace(' ', 'T')).getTime() || Number(a.id) || 0;
+        const tb = new Date(String(b.created_at || b.date || '').replace(' ', 'T')).getTime() || Number(b.id) || 0;
+        return ta - tb;
+    });
+
+    let runningSaldo = 0;
+    let totalDebit = 0;
+    let totalCredit = 0;
+    let totalSetor = 0;
+
+    const rows = sortedAsc.map((f, idx) => {
+        const rawType = (f.type || 'pemasukan').toLowerCase();
+        const amt = Math.abs(Number(f.amount) || 0);
+        let debit = 0;
+        let credit = 0;
+        let setor = 0;
+        let typeLabel = 'Pemasukan';
+
+        if (rawType.includes('setor')) {
+            setor = amt;
+            totalSetor += amt;
+            typeLabel = 'Setor';
+        } else if (rawType.includes('pengeluaran') || Number(f.amount) < 0) {
+            credit = amt;
+            totalCredit += amt;
+            runningSaldo -= amt;
+            typeLabel = 'Pengeluaran';
+        } else {
+            debit = amt;
+            totalDebit += amt;
+            runningSaldo += amt;
+        }
+
+        const txDate = f.created_at || f.date || '';
+        return {
+            "No": idx + 1,
+            "Tanggal / Waktu": txDate ? String(txDate).slice(0, 19).replace('T', ' ') : '-',
+            "Tipe": typeLabel,
+            "Kategori": f.category || 'Operasional',
+            "Keterangan": f.description || f.keterangan || '-',
+            "Admin / Petugas": f.admin_name || f.admin || 'Admin',
+            "Pemasukan (Rp)": debit,
+            "Pengeluaran (Rp)": credit,
+            "Setor (Rp)": setor,
+            "Saldo Berjalan (Rp)": runningSaldo
+        };
+    });
+
+    rows.push({
+        "No": "",
+        "Tanggal / Waktu": "",
+        "Tipe": "",
+        "Kategori": "",
+        "Keterangan": `TOTAL MUTASI (${sortedAsc.length} Transaksi)`,
+        "Admin / Petugas": "",
+        "Pemasukan (Rp)": totalDebit,
+        "Pengeluaran (Rp)": totalCredit,
+        "Setor (Rp)": totalSetor,
+        "Saldo Berjalan (Rp)": totalDebit - totalCredit
+    });
+
+    const monthEl = document.getElementById('fin-filter-month');
+    const yearEl = document.getElementById('fin-filter-year');
+    const mVal = (monthEl && monthEl.value) ? monthEl.value : 'Bulan_Ini';
+    const yVal = (yearEl && yearEl.value) ? yearEl.value : String(new Date().getFullYear());
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Mutasi Pembukuan");
+    const fileName = `Mutasi_Pembukuan_${mVal}_${yVal}.xls`;
+    XLSX.writeFile(wb, fileName);
+    showToast(`Berhasil mengekspor ${sortedAsc.length} mutasi ke ${fileName}`, 'success');
 }
 
 function renderKeuanganTable() {
@@ -7316,8 +7446,8 @@ function buildAllNetworkMapNodes() {
             type: 'RASIO',
             name: r.name || `Rasio #${r.id}`,
             area: r.area || '-',
-            subtitle: `Size ${r.size || '-'} • In ${r.redaman_in || '-'}`,
-            statusText: `RASIO ${r.size || ''}`.trim(),
+            subtitle: `Size ${r.size || '-'} • 2 Port (A & B) • In ${r.redaman_in || '-'}`,
+            statusText: `RASIO ${r.size || ''} (2 Port: A & B)`.trim(),
             isAlert: false,
             lat: coords ? coords.lat : null,
             lng: coords ? coords.lng : null,
@@ -7337,14 +7467,16 @@ function buildAllNetworkMapNodes() {
         } else if (rawOdcId && rawOdcId !== '0') {
             parentKey = `ODC_${rawOdcId}`;
         }
+        const isMirror = isRasioMirrorOdpWeb(odp);
+        const portSummary = isMirror ? '2 Port (A & B)' : `${odp.portCount || 0} Port`;
         nodes.push({
             key: `ODP_${odp.id}`,
             id: String(odp.id),
             type: 'ODP',
             name: odp.name || `ODP #${odp.id}`,
             area: resolvedArea,
-            subtitle: `${odp.portCount || 0} Port • In: ${odp.redaman_in || '-'} / Out: ${odp.redaman_out || '-'}`,
-            statusText: `ODP (${odp.portCount || 0} Port)`,
+            subtitle: `${portSummary} • In: ${odp.redaman_in || '-'} / Out: ${odp.redaman_out || '-'}`,
+            statusText: isMirror ? `RASIO (${portSummary})` : `ODP (${portSummary})`,
             isAlert: false,
             lat: coords ? coords.lat : null,
             lng: coords ? coords.lng : null,
@@ -8825,7 +8957,8 @@ function buildCloudTopologyTreeData() {
         if (search && !matchSelf && childCusts.length === 0 && subNodes.length === 0) return null;
         if (statusFilter !== 'ALL' && childCusts.length === 0 && subNodes.length === 0) return null;
 
-        const cap = Number(odp.portCount || 8);
+        const isMirror = isRasioMirrorOdpWeb(odp);
+        const cap = isMirror ? 2 : Number(odp.portCount || 8);
         const children = [...subNodes];
         if (topologyShowCustomers) {
             childCusts.forEach(c => {
@@ -8849,7 +8982,7 @@ function buildCloudTopologyTreeData() {
             id: `ODP_${odp.id}`,
             kind: 'ODP',
             title: odp.name || `ODP #${odp.id}`,
-            subtitle: `${allOnOdp}/${cap} Port`,
+            subtitle: isMirror ? `${allOnOdp}/2 Port (A & B)` : `${allOnOdp}/${cap} Port`,
             linkLabel,
             status: allOnOdp > 0 ? 'ACTIVE' : 'IDLE',
             usedPorts: allOnOdp,
@@ -8861,7 +8994,7 @@ function buildCloudTopologyTreeData() {
 
     const buildRasioNode = (rasio) => {
         const childOdps = filteredOdps.filter(p => String(p.odcId || '') === `-${rasio.id}`);
-        const odpNodes = childOdps.map((p, i) => buildOdpNode(p, i === 0 ? 'Out A' : `Out ${String.fromCharCode(65 + (i % 26))}`)).filter(Boolean);
+        const odpNodes = childOdps.map((p, i) => buildOdpNode(p, i % 2 === 0 ? 'Out A' : 'Out B')).filter(Boolean);
         const matchSelf = !search || String(rasio.name || '').toLowerCase().includes(search) || String(rasio.size || '').toLowerCase().includes(search);
         if (search && !matchSelf && odpNodes.length === 0) return null;
         if (statusFilter !== 'ALL' && odpNodes.length === 0) return null;
@@ -8870,9 +9003,11 @@ function buildCloudTopologyTreeData() {
             id: `RASIO_${rasio.id}`,
             kind: 'RASIO',
             title: rasio.name || `Rasio #${rasio.id}`,
-            subtitle: `Rasio ${rasio.size || '-'}`,
+            subtitle: `Rasio ${rasio.size || '-'} • 2 Port (A & B)`,
             linkLabel: String(rasio.port_input || 'Feeder FO').slice(0, 14),
             status: 'ACTIVE',
+            usedPorts: Math.min(2, childOdps.length),
+            totalPorts: 2,
             raw: rasio,
             children: odpNodes
         });
@@ -9227,6 +9362,7 @@ function selectTopologyNodeById(nodeId, forceOpen = false) {
         const gps = (r.latitude && r.longitude) ? `${r.latitude}, ${r.longitude}` : 'Belum diatur';
         rowsHtml = row('Area', r.area || '-')
             + row('Ukuran Rasio', r.size || '-')
+            + row('Kapasitas Port', '2 Port (Port A & Port B)')
             + row('Port Input', r.port_input || '-')
             + row('Redaman In', `${r.redaman_in || '-'} dBm`, true)
             + row('Redaman Out A / B', `${r.redaman_out_a || '-'} / ${r.redaman_out_b || '-'} dBm`, true)

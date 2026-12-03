@@ -2744,10 +2744,26 @@ app.post('/api/settings/upload-logo', handleUploadMiddleware(invoiceMemoryUpload
 app.get('/api/pembukuan/all', async (req, res) => {
     try {
         await req.pool.query("ALTER TABLE pembukuan ADD COLUMN image_url TEXT").catch(e => {});
-        const { month, year } = req.query;
-        const filter = parseMonthYearFilter(month, year);
-        const query = 'SELECT * FROM pembukuan WHERE MONTH(created_at) = ? AND YEAR(created_at) = ? ORDER BY id DESC';
-        const params = [filter.targetMonth, filter.targetYear];
+        const { month, year, all } = req.query;
+        const mStr = String(month || '').trim().toLowerCase();
+        const yStr = String(year || '').trim().toLowerCase();
+        const isAllMonths = all === 'true' || all === '1' || mStr === 'semua bulan' || mStr === 'semua waktu' || mStr === 'all';
+        const isAllYears = yStr === 'semua' || yStr === 'semua tahun' || yStr === 'all';
+
+        let query;
+        let params;
+        if (isAllMonths && isAllYears) {
+            query = 'SELECT * FROM pembukuan ORDER BY id DESC';
+            params = [];
+        } else if (isAllMonths) {
+            const targetYear = parseInt(year, 10) || new Date().getFullYear();
+            query = 'SELECT * FROM pembukuan WHERE YEAR(created_at) = ? ORDER BY id DESC';
+            params = [targetYear];
+        } else {
+            const filter = parseMonthYearFilter(month, year);
+            query = 'SELECT * FROM pembukuan WHERE MONTH(created_at) = ? AND YEAR(created_at) = ? ORDER BY id DESC';
+            params = [filter.targetMonth, filter.targetYear];
+        }
         const [rows] = await req.pool.query(query, params);
         res.json(rows.map(r => ({
             ...r,
@@ -2981,7 +2997,7 @@ app.get('/api/areas', async (req, res) => {
 app.get('/api/rasio', async (req, res) => {
     try {
         const [rows] = await req.pool.query('SELECT * FROM rasio');
-        const rasioList = rows.map(r => ({ ...r, id: r.id.toString() }));
+        const rasioList = rows.map(r => ({ ...r, id: r.id.toString(), portCount: 2 }));
         res.json(rasioList);
     } catch (error) {
         console.error("API Error:", error.message); res.status(500).json({ error: error.message || "Terjadi kesalahan server" });
@@ -3067,7 +3083,19 @@ app.get('/api/odc', async (req, res) => {
 app.get('/api/odp', async (req, res) => {
     try {
         const [rows] = await req.pool.query('SELECT * FROM odp_list');
-        const odpList = rows.map(r => ({ ...r, id: r.id.toString(), odcId: r.odcId.toString() }));
+        const [rasioRows] = await req.pool.query('SELECT name FROM rasio').catch(() => [[]]);
+        const rasioNames = new Set((rasioRows || []).map(x => String(x.name || '').trim().toLowerCase()).filter(Boolean));
+        const odpList = rows.map(r => {
+            const cleanName = String(r.name || '').trim().toLowerCase();
+            const cleanInput = String(r.portInput || '').trim().toLowerCase();
+            const isRasioMirror = rasioNames.has(cleanName) || (cleanInput && cleanInput === cleanName);
+            return {
+                ...r,
+                id: r.id.toString(),
+                odcId: r.odcId.toString(),
+                portCount: isRasioMirror ? 2 : (Number(r.portCount) || 0)
+            };
+        });
         res.json(odpList);
     } catch (error) {
         console.error(error);
@@ -3400,7 +3428,11 @@ app.put('/api/odp/:id', async (req, res) => {
         const { id } = req.params;
         const { odcId, name, portCount, portInput, redaman_in, redaman_out, area } = req.body;
         const parsedOdcId = parseInt(odcId) || 0;
-        const parsedPortCount = parseInt(portCount) || 0;
+        const cleanName = String(name || '').trim().toLowerCase();
+        const cleanInput = String(portInput || '').trim().toLowerCase();
+        const [rasioRows] = await req.pool.query('SELECT id FROM rasio WHERE LOWER(TRIM(name)) = ? LIMIT 1', [cleanName]).catch(() => [[]]);
+        const isRasioMirror = (rasioRows && rasioRows.length > 0) || (cleanInput && cleanInput === cleanName);
+        const parsedPortCount = isRasioMirror ? 2 : (parseInt(portCount) || 0);
         try {
             await req.pool.query(
                 'UPDATE odp_list SET name = ?, odcId = ?, portCount = ?, portInput = ?, redaman_in = ?, redaman_out = ?, area = ? WHERE id = ?',
@@ -5438,7 +5470,11 @@ app.post('/api/odp', async (req, res) => {
 
         const { odcId, name, portCount, portInput, redaman_in, redaman_out, area } = req.body;
         const parsedOdcId = parseInt(odcId) || 0;
-        const parsedPortCount = parseInt(portCount) || 0;
+        const cleanName = String(name || '').trim().toLowerCase();
+        const cleanInput = String(portInput || '').trim().toLowerCase();
+        const [rasioRows] = await req.pool.query('SELECT id FROM rasio WHERE LOWER(TRIM(name)) = ? LIMIT 1', [cleanName]).catch(() => [[]]);
+        const isRasioMirror = (rasioRows && rasioRows.length > 0) || (cleanInput && cleanInput === cleanName);
+        const parsedPortCount = isRasioMirror ? 2 : (parseInt(portCount) || 0);
         let result;
         try {
             [result] = await req.pool.query(

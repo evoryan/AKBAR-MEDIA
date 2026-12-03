@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
@@ -199,100 +200,109 @@ fun DashboardScreen(
             }
         }
         
-        // Stack Informasi (Rectangle Shape)
+        // Stack Informasi (Compact Shape)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .testTag("info_sistem_tenant_card")
+                .clip(RoundedCornerShape(12.dp))
                 .background(cardBg)
-                .border(1.dp, primaryBg.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                .border(1.dp, primaryBg.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                 .clickable { onNavigateToInfoTenant() }
-                .padding(16.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             val tenantInfos by com.example.ui.data.SettingsManager.tenantInfosFlow.collectAsState()
             val globalAnnouncements by com.example.ui.data.SettingsManager.globalAnnouncementsFlow.collectAsState()
             val totalAnnouncementsCount = globalAnnouncements.size + tenantInfos.size
+            val isDark = androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Info, contentDescription = null, tint = primaryBg, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = primaryBg, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             "Informasi Sistem & Tenant",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFFFFFFF) else androidx.compose.ui.graphics.Color(0xFF1A1A1A)
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isDark) Color(0xFFFFFFFF) else Color(0xFF1A1A1A)
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        if (totalAnnouncementsCount > 0) "$totalAnnouncementsCount Info • Detail" else "Detail",
-                        fontSize = 11.sp,
+                        if (totalAnnouncementsCount > 0) "$totalAnnouncementsCount Info ›" else "Detail ›",
+                        fontSize = 10.sp,
                         color = primaryBg,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    // PEMBERITAHUAN GLOBAL DARI MASTER PANEL (akbar2026) DENGAN WARNA FONT KHUSUS
-                    if (globalAnnouncements.isNotEmpty()) {
-                        globalAnnouncements.forEach { broadcast ->
-                            Surface(
-                                color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
-                                    androidx.compose.ui.graphics.Color(0xFF78350F).copy(alpha = 0.35f) else androidx.compose.ui.graphics.Color(0xFFFEF3C7),
-                                shape = RoundedCornerShape(8.dp),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp, 
-                                    if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFF59E0B) else androidx.compose.ui.graphics.Color(0xFFD97706)
-                                ),
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text("📢 ", fontSize = 13.sp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "[PUSAT] ${broadcast.message}",
-                                            color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
-                                                androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            lineHeight = 16.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = "${broadcast.title.ifBlank { "PENGUMUMAN PUSAT" }} (${broadcast.priority}) • Pengirim: ${broadcast.author.ifBlank { "akbar2026" }}",
-                                            color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) 
-                                                androidx.compose.ui.graphics.Color(0xFFFCD34D) else androidx.compose.ui.graphics.Color(0xFF92400E),
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
 
-                    if (tenantInfos.isNotEmpty()) {
-                        tenantInfos.forEach { info ->
-                            Text("• $info", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFF00FFFF) else androidx.compose.ui.graphics.Color(0xFF0066FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(4.dp))
-                        }
-                    } else if (globalAnnouncements.isEmpty()) {
-                        Text("• Belum ada informasi tenant dari Super Admin", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
+                if (globalAnnouncements.isNotEmpty()) {
+                    val broadcast = globalAnnouncements.first()
+                    val extraCount = if (globalAnnouncements.size > 1) " (+${globalAnnouncements.size - 1})" else ""
+                    Surface(
+                        color = if (isDark) Color(0xFF78350F).copy(alpha = 0.35f) else Color(0xFFFEF3C7),
+                        shape = RoundedCornerShape(6.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "📢 [PUSAT] ${broadcast.message}$extraCount",
+                            color = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
+                }
 
-                    Text("• ${com.example.ui.data.SettingsManager.dashboardInfo1}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("• ${com.example.ui.data.SettingsManager.dashboardInfo2}", color = if (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFAAAAAA) else androidx.compose.ui.graphics.Color(0xFF666666), fontSize = 12.sp)
+                if (tenantInfos.isNotEmpty()) {
+                    val extraTenant = if (tenantInfos.size > 1) " (+${tenantInfos.size - 1})" else ""
+                    Text(
+                        text = "• ${tenantInfos.first()}$extraTenant",
+                        color = if (isDark) Color(0xFF00FFFF) else Color(0xFF0066FF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                val systemSummary = listOf(
+                    com.example.ui.data.SettingsManager.dashboardInfo1.trim(),
+                    com.example.ui.data.SettingsManager.dashboardInfo2.trim()
+                ).filter { it.isNotBlank() }.joinToString(" • ")
+
+                if (systemSummary.isNotBlank()) {
+                    Text(
+                        text = "• $systemSummary",
+                        color = if (isDark) Color(0xFFAAAAAA) else Color(0xFF666666),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (globalAnnouncements.isEmpty() && tenantInfos.isEmpty()) {
+                    Text(
+                        text = "• Belum ada informasi tenant dari Super Admin",
+                        color = if (isDark) Color(0xFFAAAAAA) else Color(0xFF666666),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

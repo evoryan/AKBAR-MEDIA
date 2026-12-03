@@ -493,8 +493,8 @@ fun MapScreen(
                     type = MapEntityType.RASIO,
                     name = rasio.name.ifBlank { "Rasio #${rasio.id}" },
                     area = rasio.area.ifBlank { "-" },
-                    subtitle = "Size ${rasio.size.ifBlank { "-" }} • In ${rasio.redamanIn.ifBlank { "-" }} • Out ${rasio.redamanOutA}/${rasio.redamanOutB}",
-                    statusText = "RASIO ${rasio.size}".trim(),
+                    subtitle = "Size ${rasio.size.ifBlank { "-" }} • 2 Port (A & B) • In ${rasio.redamanIn.ifBlank { "-" }} • Out ${rasio.redamanOutA}/${rasio.redamanOutB}",
+                    statusText = "RASIO ${rasio.size} (2 Port: A & B)".trim(),
                     isAlertStatus = false,
                     lat = coords?.first,
                     lng = coords?.second
@@ -523,14 +523,17 @@ fun MapScreen(
                 parentId = odp.odcId
             }
 
+            val isRasioMirror = com.example.ui.data.isRasioMirrorOdp(odp, rasioList)
+            val portSummary = if (isRasioMirror) "2 Port (A & B)" else "${odp.portCount} Port"
+
             result.add(
                 MapPointItem(
                     id = odp.id,
                     type = MapEntityType.ODP,
                     name = odp.name.ifBlank { "ODP #${odp.id}" },
                     area = resolvedArea,
-                    subtitle = "${odp.portCount} Port • In: ${odp.redamanIn.ifBlank { "-" }} / Out: ${odp.redamanOut.ifBlank { "-" }}",
-                    statusText = "ODP (${odp.portCount} Port)",
+                    subtitle = "$portSummary • In: ${odp.redamanIn.ifBlank { "-" }} / Out: ${odp.redamanOut.ifBlank { "-" }}",
+                    statusText = if (isRasioMirror) "RASIO ($portSummary)" else "ODP ($portSummary)",
                     isAlertStatus = false,
                     lat = coords?.first,
                     lng = coords?.second,

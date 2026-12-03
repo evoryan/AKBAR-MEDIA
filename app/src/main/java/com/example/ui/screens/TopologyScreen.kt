@@ -359,18 +359,20 @@ fun TopologyScreen(
                 return null
             }
 
+            val isRasioMirror = com.example.ui.data.isRasioMirrorOdp(odp, rasioList)
+            val effectivePorts = if (isRasioMirror) 2 else odp.portCount
             val odpNode = TopoTreeNode(
                 id = "ODP_${odp.id}",
                 kind = TopoNodeKind.ODP,
                 title = odp.name,
-                subtitle = "$allCustOnOdp/${odp.portCount} Port",
+                subtitle = if (isRasioMirror) "$allCustOnOdp/2 Port (A & B)" else "$allCustOnOdp/$effectivePorts Port",
                 linkLabel = linkTag,
-                badgeText = "$allCustOnOdp/${odp.portCount}",
+                badgeText = "$allCustOnOdp/$effectivePorts",
                 status = if (allCustOnOdp > 0) "ACTIVE" else "IDLE",
                 area = OdcOdpAreaRef(odp.area),
                 odpObj = odp,
                 usedPorts = allCustOnOdp,
-                totalPorts = odp.portCount
+                totalPorts = effectivePorts
             )
             odpNode.children.addAll(subOdpNodes)
             if (showCustomerNodes) {
@@ -399,7 +401,7 @@ fun TopologyScreen(
         fun buildRasioTreeNode(rasio: RasioItem): TopoTreeNode? {
             val childOdps = filteredOdps.filter { it.odcId == "-${rasio.id}" }
             val odpNodes = childOdps.mapIndexedNotNull { idx, odp ->
-                buildOdpTreeNode(odp, if (idx == 0) "Out A" else "Out ${('A'.code + (idx % 26)).toChar()}")
+                buildOdpTreeNode(odp, if (idx % 2 == 0) "Out A" else "Out B")
             }
             val rasioMatchesQuery = q.isBlank() || rasio.name.contains(q, true) || rasio.size.contains(q, true)
             if (q.isNotBlank() && !rasioMatchesQuery && odpNodes.isEmpty()) return null
@@ -409,12 +411,14 @@ fun TopologyScreen(
                 id = "RASIO_${rasio.id}",
                 kind = TopoNodeKind.RASIO,
                 title = rasio.name,
-                subtitle = "Rasio ${rasio.size.ifBlank { "-" }}",
+                subtitle = "Rasio ${rasio.size.ifBlank { "-" }} • 2 Port (A & B)",
                 linkLabel = rasio.portInput.ifBlank { "Feeder FO" }.take(12),
                 badgeText = rasio.size,
                 status = "ACTIVE",
                 area = OdcOdpAreaRef(rasio.area),
                 rasioObj = rasio,
+                usedPorts = childOdps.size.coerceAtMost(2),
+                totalPorts = 2,
                 children = odpNodes.toMutableList()
             )
         }
@@ -1431,6 +1435,7 @@ private fun TopoNodeInfoSheetContent(
                     val r = node.rasioObj
                     TopoDetailRow("Area", r?.area.orEmpty().ifBlank { "-" }, textMain, textSecondary)
                     TopoDetailRow("Ukuran Splitter", r?.size.orEmpty().ifBlank { "-" }, textMain, textSecondary)
+                    TopoDetailRow("Kapasitas Port", "2 Port (Port A & Port B)", textMain, textSecondary)
                     TopoDetailRow("Port Input", r?.portInput.orEmpty().ifBlank { "-" }, textMain, textSecondary)
                     TopoDetailRow("Redaman In", "${r?.redamanIn.orEmpty().ifBlank { "-" }} dBm", textMain, textSecondary, mono = true)
                     TopoDetailRow("Redaman Out A / B", "${r?.redamanOutA.orEmpty().ifBlank { "-" }} / ${r?.redamanOutB.orEmpty().ifBlank { "-" }} dBm", textMain, textSecondary, mono = true)

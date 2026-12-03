@@ -219,7 +219,7 @@ fun RasioScreen(onBack: () -> Unit) {
                                 Text(item.name, color = textMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("Lokasi: ${item.location} | Area: ${item.area}", color = textSecondary, fontSize = 12.sp)
-                                Text("Ukuran: ${item.size}", color = textSecondary, fontSize = 12.sp)
+                                Text("Ukuran: ${item.size} | Port: 2 (A & B)", color = textSecondary, fontSize = 12.sp)
                                 Text("In: ${item.redamanIn} | Out A: ${item.redamanOutA} | Out B: ${item.redamanOutB}", color = textSecondary, fontSize = 12.sp)
                                 if (item.portInput.isNotEmpty()) {
                                     Text("Sumber Port Input: ${item.portInput}", color = textSecondary, fontSize = 12.sp)
@@ -394,6 +394,20 @@ fun RasioScreen(onBack: () -> Unit) {
                             }
                         }
                     }
+
+                    OutlinedTextField(
+                        value = "2 Port (Port A & Port B)",
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = false,
+                        label = { Text("Jumlah Port Output") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            disabledBorderColor = cardBorder,
+                            disabledTextColor = primaryBg,
+                            disabledLabelColor = textSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     
                     val filteredOdcForSumber = odcList.filter { it.area.equals(area, ignoreCase = true) }
                     val filteredOdpForSumber = odpList.filter { it.area.equals(area, ignoreCase = true) }

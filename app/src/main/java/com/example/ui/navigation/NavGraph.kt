@@ -359,7 +359,10 @@ fun AkbarMediaNavGraph() {
                     onNavigateToUangDiAdmin = { navController.navigate(UangDiAdminRoute) },
                     onNavigateToPembayaranByAdmin = { navController.navigate(PembayaranByAdminRoute()) },
                     onNavigateToSemuaPembukuan = { type -> navController.navigate(SemuaPembukuanRoute(type)) },
-                    onNavigateToRangkuman = { navController.navigate(RangkumanRoute) }
+                    onNavigateToRangkuman = { navController.navigate(RangkumanRoute) },
+                    onNavigateToMutasiPembukuan = { month, year ->
+                        navController.navigate(MutasiPembukuanRoute(initialMonth = month, initialYear = year))
+                    }
                 )
             }
             composable<UangDiAdminRoute> {
@@ -379,6 +382,14 @@ fun AkbarMediaNavGraph() {
             }
             composable<RangkumanRoute> {
                 RangkumanScreen(onBack = { navController.popBackStack() })
+            }
+            composable<MutasiPembukuanRoute> { backStackEntry ->
+                val args = backStackEntry.toRoute<MutasiPembukuanRoute>()
+                MutasiPembukuanScreen(
+                    initialMonth = args.initialMonth,
+                    initialYear = args.initialYear,
+                    onBack = { navController.popBackStack() }
+                )
             }
 
             

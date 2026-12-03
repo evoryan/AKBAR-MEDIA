@@ -266,7 +266,7 @@ fun JaringanScreen(onBack: () -> Unit) {
                     if (filteredRasio.isNotEmpty()) {
                         item { Text("Data RASIO", color = primaryBg, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                         items(filteredRasio) { rasio ->
-                            ExpandableRasioItem(rasio, cardBg, textMain, textSecondary, primaryBg, cardBorder)
+                            ExpandableRasioItem(rasio, odpList, customerList, cardBg, textMain, textSecondary, primaryBg, cardBorder)
                         }
                     }
                 } else {
@@ -434,12 +434,14 @@ fun ExpandableOdpItem(odp: OdpItem, odpList: List<OdpItem>, odcList: List<OdcIte
                 Text("Redaman Out: ${odp.redamanOut}", color = textSecondary, fontSize = 14.sp)
                 
                 Spacer(modifier = Modifier.height(8.dp))
+                val isRasioMirror = com.example.ui.data.isRasioMirrorOdp(odp, rasioList)
+                val totalPorts = if (isRasioMirror) 2 else odp.portCount
                 val usedByOdp = odpList.filter { it.portInput == odp.name && it.id != odp.id }
                 val usedByOdc = odcList.filter { it.portInput == odp.name }
                 val terpakai = users.size + usedByOdp.size + usedByOdc.size
-                val kosong = (odp.portCount - terpakai).coerceAtLeast(0)
+                val kosong = (totalPorts - terpakai).coerceAtLeast(0)
                 
-                Text("Total Port: ${odp.portCount}", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(if (isRasioMirror) "Total Port: 2 (Port A & B)" else "Total Port: $totalPorts", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text("Port Kosong: $kosong", color = Color(0xFF51A351), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text("Port Terpakai: $terpakai", color = Color(0xFFFF9900), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 
@@ -462,8 +464,27 @@ fun ExpandableOdpItem(odp: OdpItem, odpList: List<OdpItem>, odcList: List<OdcIte
     }
 }
 @Composable
-fun ExpandableRasioItem(rasio: RasioItem, cardBg: Color, textMain: Color, textSecondary: Color, primaryBg: Color, cardBorder: Color) {
+fun ExpandableRasioItem(
+    rasio: RasioItem,
+    odpList: List<OdpItem>,
+    customerList: List<Customer>,
+    cardBg: Color,
+    textMain: Color,
+    textSecondary: Color,
+    primaryBg: Color,
+    cardBorder: Color
+) {
     var expanded by remember { mutableStateOf(false) }
+    val childOdps = odpList.filter {
+        it.odcId == "-${rasio.id}" ||
+            (it.portInput.contains(rasio.name, ignoreCase = true) && !it.name.equals(rasio.name, ignoreCase = true))
+    }
+    val mirrorOdpIds = odpList.filter { it.name.trim().equals(rasio.name.trim(), ignoreCase = true) }.map { it.id }.toSet()
+    val directCustomers = customerList.filter { it.odpId in mirrorOdpIds }
+    val totalPorts = 2
+    val terpakai = (childOdps.size + directCustomers.size).coerceAtMost(totalPorts)
+    val kosong = (totalPorts - terpakai).coerceAtLeast(0)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -487,6 +508,21 @@ fun ExpandableRasioItem(rasio: RasioItem, cardBg: Color, textMain: Color, textSe
                 Text("Redaman B: ${rasio.redamanOutB}", color = textSecondary, fontSize = 14.sp)
                 if (rasio.portInput.isNotEmpty()) {
                     Text("Sumber Port Input: ${rasio.portInput}", color = textSecondary, fontSize = 14.sp)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Total Port: 2 (Port A & B)", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("Port Kosong: $kosong", color = Color(0xFF51A351), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("Port Terpakai: $terpakai", color = Color(0xFFFF9900), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (childOdps.isNotEmpty() || directCustomers.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    childOdps.forEachIndexed { idx, odp ->
+                        val pLabel = if (idx == 0) "Port A" else "Port B"
+                        Text("- $pLabel -> ODP: ${odp.name}", color = textSecondary, fontSize = 12.sp)
+                    }
+                    directCustomers.forEach { cust ->
+                        val pLabel = cust.odpPort?.takeIf { it.isNotBlank() }?.let { "Port $it" } ?: "Port"
+                        Text("- $pLabel -> Pelanggan: ${cust.name}", color = textSecondary, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -591,7 +627,7 @@ fun RasioTreeNode(
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("RASIO: ${rasio.name}", fontWeight = FontWeight.SemiBold, color = textMain, fontSize = 13.sp)
-                Text("Ukuran: ${rasio.size} | In: ${rasio.redamanIn}", color = textSecondary, fontSize = 11.sp)
+                Text("Ukuran: ${rasio.size} | 2 Port (A & B) | In: ${rasio.redamanIn}", color = textSecondary, fontSize = 11.sp)
             }
             if (odpChildren.isNotEmpty()) {
                 Icon(
